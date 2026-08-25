@@ -60,18 +60,19 @@
         <input id="nameInput" maxlength="16" placeholder="닉네임" autocomplete="off"
                autocorrect="off" autocapitalize="off" spellcheck="false">
 
-        <div class="tabs">
-          <button class="tab on" data-mode="single" type="button">혼자하기</button>
-          <button class="tab" data-mode="multi" type="button">멀티플레이</button>
-        </div>
+        <div id="roomStatus">공용 방 확인 중…</div>
 
-        <div id="soloOpts" class="opts">
+        <button id="playBtn" type="button">공용 방 입장</button>
+        <button id="soloBtn" class="ghost" type="button">혼자 연습하기</button>
+
+        <div class="opts">
           <label>봇 수
             <select id="botSel">
-              <option value="6">6</option>
-              <option value="12" selected>12</option>
-              <option value="18">18</option>
               <option value="0">없음</option>
+              <option value="4">4</option>
+              <option value="8" selected>8</option>
+              <option value="12">12</option>
+              <option value="18">18</option>
             </select>
           </label>
           <label>화면 비율
@@ -92,26 +93,11 @@
           </label>
         </div>
 
-        <div id="multiOpts" class="opts hidden">
-          <label>방 이름
-            <input id="roomInput" maxlength="20" placeholder="arena" autocomplete="off"
-                   autocorrect="off" autocapitalize="off" spellcheck="false">
-          </label>
-          <label>봇 수 (호스트만)
-            <select id="mbotSel">
-              <option value="0" selected>없음</option>
-              <option value="4">4</option>
-              <option value="8">8</option>
-            </select>
-          </label>
-        </div>
-
-        <button id="playBtn" type="button">시작</button>
-
-        <p class="note" id="multiNote">
-          같은 <b>방 이름</b>을 입력하면 함께 플레이합니다. Apps Script 는 WebSocket 을 못 쓰므로
-          요청을 항상 2개 물려두는 방식으로 지연을 RTT 수준까지 낮췄습니다.
-          내 탱크와 내 탄환은 100% 로컬에서 돌아가 조작 지연은 0 입니다.
+        <p class="note">
+          이 주소를 연 사람은 모두 <b>같은 공용 방</b>에 들어갑니다. 방 이름은 없습니다.
+          Apps Script 는 WebSocket 을 못 쓰므로 요청을 항상 2개 물려두는 방식으로
+          지연을 RTT 수준까지 낮췄고, 내 탱크와 내 탄환은 100% 로컬에서 돌아가
+          조작 지연은 0 입니다. 봇은 가장 먼저 들어온 사람(호스트)이 굴립니다.
         </p>
 
         <div class="help">

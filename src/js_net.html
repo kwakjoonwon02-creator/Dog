@@ -16,6 +16,9 @@
 
 var NET_F_FIRING = 1, NET_F_REPEL = 2, NET_F_DEAD = 4, NET_F_SPIN = 8;
 
+/* 공용 방 하나만 쓴다 (Code.gs 의 PUBLIC_ROOM 과 같아야 한다) */
+var PUBLIC_ROOM = 'public';
+
 var Net = {
   active: false,
   room: '', id: '', name: '',

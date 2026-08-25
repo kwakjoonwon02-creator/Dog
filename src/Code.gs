@@ -16,6 +16,7 @@
  *       실질 제약은 동시 실행 30개 / 실행당 6분이다.
  */
 
+var PUBLIC_ROOM = 'public';   // 공용 방 하나만 쓴다
 var ROOM_TTL = 25;        // 플레이어 상태 캐시 수명(초)
 var MEMBER_TTL = 90;      // 방 참가자 목록 수명(초)
 var SEED_TTL = 21600;     // 방 시드 수명(초, 캐시 최대치 6시간)
@@ -59,6 +60,7 @@ function doPost(e) {
     out = (body.fn === 'sync') ? sync(body.arg)
         : (body.fn === 'submitScore') ? submitScore(body.arg)
         : (body.fn === 'getScores') ? getScores()
+        : (body.fn === 'getRoomInfo') ? getRoomInfo()
         : { error: 'unknown fn' };
   } catch (err) {
     out = { error: String(err) };
@@ -145,6 +147,26 @@ function sync(p) {
 }
 
 function pkey_(room, id) { return 'P|' + room + '|' + id; }
+
+/** 메뉴에서 공용 방 접속 인원만 가볍게 조회한다. */
+function getRoomInfo() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var raw = cache.get('M|' + PUBLIC_ROOM);
+    var members = raw ? raw.split(',') : [];
+    var keys = [], i;
+    for (i = 0; i < members.length; i++) {
+      if (members[i]) keys.push(pkey_(PUBLIC_ROOM, members[i]));
+    }
+    if (!keys.length) return { room: PUBLIC_ROOM, n: 0, max: MAX_MEMBERS };
+    var all = cache.getAll(keys);
+    var n = 0;
+    for (i = 0; i < keys.length; i++) if (all[keys[i]]) n++;
+    return { room: PUBLIC_ROOM, n: n, max: MAX_MEMBERS };
+  } catch (err) {
+    return { room: PUBLIC_ROOM, n: 0, max: MAX_MEMBERS };
+  }
+}
 
 function sanitize_(s) {
   return String(s).replace(/[^A-Za-z0-9_\-가-힣]/g, '').slice(0, 24) || 'x';

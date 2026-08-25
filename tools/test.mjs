@@ -22,21 +22,24 @@ const ok = (name, cond, extra) => {
   await page.goto(URL);
   await page.waitForTimeout(400);
   await page.fill('#nameInput', 'TEST');
-  await page.click('#playBtn');
+  await page.click('#soloBtn');        // 혼자 연습하기
   await page.waitForTimeout(1500);
 
   const s = await page.evaluate(() => ({
     running: Game.running, fps: Math.round(Game.fps),
     tanks: World.tanks.length, shapes: World.shapes.length,
-    ratio: +(Screen.w / Screen.h).toFixed(3),
-    viewH: Math.round(Screen.h / Cam.scale), dpr: Screen.dpr
+    ratio: +(Screen.w / Screen.h).toFixed(3), dpr: Screen.dpr,
+    viewH: Math.round(Screen.h / Cam.scale),
+    expectViewH: Math.round(1080 / cameraFOV(World.player.def.ff, World.player.level)),
+    lv1ViewH: Math.round(1080 / cameraFOV(1, 1))
   }));
   console.log('단독 플레이');
   ok('게임 실행', s.running);
   ok('60fps 근처', s.fps >= 50, s.fps);
   ok('도형 1000개 (ShapeManager.wantedShapes)', s.shapes === 1000, s.shapes);
   ok('아이패드 4:3 비율', s.ratio === 1.333, s.ratio);
-  ok('시야 높이 = 1080/FOV', s.viewH === 1964, s.viewH);
+  ok('시야 높이 = 1080/FOV (레벨 반영)', s.viewH === s.expectViewH, [s.viewH, s.expectViewH]);
+  ok('Lv1 시야 높이 1964', s.lv1ViewH === 1964, s.lv1ViewH);
 
   /* 원본 수치 */
   const f = await page.evaluate(() => {
@@ -84,19 +87,18 @@ const ok = (name, cond, extra) => {
 {
   const ctx = await browser.newContext({ viewport: { width: 900, height: 700 } });
   const errs = [];
-  const mk = async (name) => {
+  const mk = async (name, bots) => {
     const p = await ctx.newPage();
     p.on('pageerror', e => errs.push(name + ': ' + e.message));
     await p.goto(URL);
     await p.waitForTimeout(250);
     await p.fill('#nameInput', name);
-    await p.click('.tab[data-mode="multi"]');
-    await p.fill('#roomInput', 'ci');
-    await p.click('#playBtn');
+    await p.selectOption('#botSel', String(bots));
+    await p.click('#playBtn');          // 공용 방 입장
     return p;
   };
-  const a = await mk('AAA'); await a.waitForTimeout(800);
-  const b = await mk('BBB'); await b.waitForTimeout(2200);
+  const a = await mk('AAA', 0); await a.waitForTimeout(800);
+  const b = await mk('BBB', 0); await b.waitForTimeout(2200);
 
   const grab = (p) => p.evaluate(() => ({
     seed: Net.seed, host: Net.host, peers: Object.keys(Net.peers).length,
@@ -106,7 +108,7 @@ const ok = (name, cond, extra) => {
   }));
   const A = await grab(a), B = await grab(b);
   console.log('멀티플레이');
-  ok('같은 방 시드 공유', A.seed === B.seed && A.seed > 1, [A.seed, B.seed]);
+  ok('같은 공용 방 시드 공유', A.seed === B.seed && A.seed > 1, [A.seed, B.seed]);
   ok('서로를 인식', A.remotes === 1 && B.remotes === 1, [A.remotes, B.remotes]);
   ok('호스트 합의', A.host === B.host, [A.host, B.host]);
   ok('상대 위치 오차 200 이내', Math.abs(B.seenX - A.x) < 200, [B.seenX, A.x]);
@@ -129,6 +131,12 @@ const ok = (name, cond, extra) => {
   await b.evaluate(() => { World.player.health = -1; });
   await a.waitForTimeout(2200);
   ok('사망 동기화', await a.evaluate(() => World.tanks.filter(t => t.isRemote).length) === 0);
+
+  /* 호스트가 굴리는 봇이 상대에게도 보이는가 */
+  await a.evaluate(() => { Game.wantBots = 4; Net.wantBots = 4; World.ensureBots(4); });
+  await b.waitForTimeout(2500);
+  const botsSeen = await b.evaluate(() => World.tanks.filter(t => t.isRemote).length);
+  ok('호스트 봇 4기가 상대에게 중계됨', botsSeen === 4, botsSeen);
   ok('멀티 중 오류 없음', errs.length === 0, errs.slice(0, 3));
   await ctx.close();
 }

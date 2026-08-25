@@ -7,11 +7,11 @@
    ========================================================================= */
 
 var Settings = {
-  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto'
+  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto', bots: 8
 };
 
 var Game = {
-  running: false, paused: false, mode: 'single',
+  running: false, paused: false, mode: 'multi', wantBots: 8,
   last: 0, acc: 0, fps: 60, fpsAcc: 0, fpsN: 0, fpsT: 0,
   dead: false, startedAt: 0
 };
@@ -76,8 +76,6 @@ function loadSettings() {
     }
     var n = localStorage.getItem('diepArena.name');
     if (n) $('nameInput').value = n;
-    var r = localStorage.getItem('diepArena.room');
-    if (r) $('roomInput').value = r;
   } catch (e) { /* 무시 */ }
 }
 function saveSettings() {
@@ -88,34 +86,52 @@ function saveSettings() {
 function wireMenu() {
   $('ratioSel').value = Settings.ratio;
   $('qualSel').value = String(Settings.quality);
+  $('botSel').value = String(Settings.bots);
   $('ratioSel').onchange = function () { Settings.ratio = this.value; Screen.setMode(this.value); saveSettings(); };
   $('qualSel').onchange = function () { Settings.quality = +this.value; Screen.setQuality(+this.value); saveSettings(); };
+  $('botSel').onchange = function () { Settings.bots = +this.value; saveSettings(); };
 
-  var tabs = document.querySelectorAll('.tab');
-  for (var i = 0; i < tabs.length; i++) {
-    tabs[i].onclick = function () {
-      for (var j = 0; j < tabs.length; j++) tabs[j].classList.remove('on');
-      this.classList.add('on');
-      Game.mode = this.dataset.mode;
-      $('soloOpts').classList.toggle('hidden', Game.mode !== 'single');
-      $('multiOpts').classList.toggle('hidden', Game.mode !== 'multi');
-    };
-  }
-
-  $('playBtn').onclick = function () { startGame(); };
-  $('againBtn').onclick = function () { el.dead.classList.add('hidden'); startGame(); };
-  $('menuBtn').onclick = function () {
-    el.dead.classList.add('hidden');
-    el.hud.classList.add('hidden');
-    el.menu.classList.remove('hidden');
-    Game.running = false;
-    Net.leave();
-  };
+  $('playBtn').onclick = function () { startGame('multi'); };
+  $('soloBtn').onclick = function () { startGame('single'); };
+  $('againBtn').onclick = function () { el.dead.classList.add('hidden'); startGame(Game.mode); };
+  $('menuBtn').onclick = showMenu;
 
   $('btnAutoFire').onclick = function () { Input.autoFire = !Input.autoFire; refreshQuickButtons(); };
   $('btnAutoSpin').onclick = function () { Input.autoSpin = !Input.autoSpin; refreshQuickButtons(); };
   $('btnFull').onclick = toggleFullscreen;
   $('btnMenu').onclick = function () { el.settings.classList.remove('hidden'); };
+
+  refreshRoomInfo();
+}
+
+function showMenu() {
+  el.dead.classList.add('hidden');
+  el.hud.classList.add('hidden');
+  el.menu.classList.remove('hidden');
+  Game.running = false;
+  Net.leave();
+  refreshRoomInfo();
+}
+
+/** 메뉴에 공용 방 접속 인원을 보여준다 (접속 전 1회만 조회) */
+function refreshRoomInfo() {
+  var box = $('roomStatus');
+  var t = Net.transport || pickTransport(Settings.transport === 'auto' ? null : Settings.transport);
+  if (!t || !t.call) { box.textContent = '공용 방'; return; }
+  if (t === LocalTransport) {
+    box.classList.remove('off');
+    box.innerHTML = '공용 방 · <b>이 브라우저 안에서만</b> (Apps Script 로 배포하면 전체 공개)';
+    return;
+  }
+  box.textContent = '공용 방 확인 중…';
+  t.call('getRoomInfo', null, function (info) {
+    if (!info) { box.classList.add('off'); box.textContent = '공용 방 · 연결 확인 실패'; return; }
+    box.classList.remove('off');
+    box.innerHTML = '공용 방 · 지금 <b>' + (info.n | 0) + '명</b> 접속 중 (최대 ' + (info.max || 16) + '명)';
+  }, function () {
+    box.classList.add('off');
+    box.innerHTML = '공용 방 · <b>연결 실패</b> — 혼자 연습하기로 진행할 수 있습니다';
+  });
 }
 
 function wireSettings() {
@@ -146,7 +162,8 @@ function toggleFullscreen() {
 }
 
 /* ------------------------------------------------------------ 게임 시작 */
-function startGame() {
+function startGame(mode) {
+  Game.mode = mode || 'multi';
   var name = ($('nameInput').value || '').trim().slice(0, 16) || 'unnamed';
   try { localStorage.setItem('diepArena.name', name); } catch (e) { }
 
@@ -156,26 +173,30 @@ function startGame() {
   el.perf.style.display = Settings.fps ? '' : 'none';
   Game.dead = false;
   Game.startedAt = performance.now();
+  Game.wantBots = Settings.bots;
 
   if (Game.mode === 'multi') {
-    var room = ($('roomInput').value || '').trim().slice(0, 20) || 'arena';
-    try { localStorage.setItem('diepArena.room', room); } catch (e) { }
-    var bots = +$('mbotSel').value || 0;
     Net.leave();
-    Net.onError = function (m) { toast('연결 오류: ' + m); };
-    Game.wantBots = bots;
-    Net.join(room, name, { bots: bots, transport: Settings.transport === 'auto' ? null : Settings.transport },
+    Net.onError = function (m) {
+      /* 서버에 못 닿으면 혼자라도 놀 수 있게 봇을 채운다 */
+      if (Net.errors === 4) {
+        toast('공용 방에 연결하지 못했습니다 · 혼자 진행합니다');
+        if (Settings.bots) World.ensureBots(Settings.bots);
+      }
+    };
+    Net.join(PUBLIC_ROOM, name,
+      { bots: Settings.bots, transport: Settings.transport === 'auto' ? null : Settings.transport },
       function (seed) {
         /* 탱크는 그대로 두고 도형 배치만 방 시드에 맞춘다 */
         World.reseedShapes(seed);
-        if (Net.isHost && bots) World.ensureBots(bots);
-        toast('방 "' + room + '" 접속 · ' + Net.transportName + ' · ' + Net.peerCount + '명');
+        if (Net.isHost && Settings.bots) World.ensureBots(Settings.bots);
+        toast('공용 방 입장 · ' + Net.peerCount + '명' + (Net.isHost ? ' (호스트)' : ''));
       });
-    /* 시드를 기다리지 않고 바로 플레이 시작 */
+    /* 시드를 기다리지 않고 바로 플레이 시작 - 호스트가 아니어도 봇은 곧 정리된다 */
     beginWorld(name, 1, 0);
   } else {
     Net.leave();
-    beginWorld(name, (Math.random() * 0x7FFFFFFF) | 0, +$('botSel').value);
+    beginWorld(name, (Math.random() * 0x7FFFFFFF) | 0, Settings.bots);
   }
 }
 

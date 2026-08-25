@@ -141,12 +141,12 @@ html, body {
 #roomInput { padding:9px; font-size:14px; margin-top:3px; }
 #nameInput:focus, #roomInput:focus { outline:none; border-color:#00B2E1; }
 
-.tabs { display:flex; gap:6px; margin-top:12px; }
-.tab {
-  flex:1; padding:10px; border:none; border-radius:8px; background:#1d232b; color:#8b97a6;
-  font-family:inherit; font-weight:700; font-size:13px; cursor:pointer;
+#roomStatus {
+  margin-top:12px; font-size:12px; font-weight:700; color:#8b97a6;
+  padding:9px; border-radius:8px; background:#10151b; border:1px solid #232a33;
 }
-.tab.on { background:#00B2E1; color:#04222c; }
+#roomStatus b { color:#43FF91; }
+#roomStatus.off b { color:#F14E54; }
 
 .panel button#playBtn, .panel button#againBtn, .panel button#closeSet {
   width:100%; margin-top:12px; padding:14px; font-size:17px; font-weight:800; border:none;
