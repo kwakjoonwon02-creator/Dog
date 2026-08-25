@@ -27,8 +27,11 @@ var SCORE_LIMIT = 10;
 
 function doGet(e) {
   var t = HtmlService.createTemplateFromFile('index');
-  t.bootScores = JSON.stringify(readScores_());
-  t.execUrl = ScriptApp.getService().getUrl() || '';
+  // 닉네임에 </script> 가 들어가도 페이지가 깨지지 않도록 '<' 를 이스케이프한다
+  t.bootScores = JSON.stringify(readScores_()).replace(/</g, '\\u003c');
+  t.execUrl = webAppUrl_();
+  // addMetaTag 는 viewport / mobile-web-app-capable / apple-mobile-web-app-capable /
+  // google-site-verification 네 가지만 허용한다. 다른 이름을 넣으면 예외가 난다.
   return t.evaluate()
     .setTitle('Diep Arena')
     .addMetaTag('viewport',
@@ -36,8 +39,16 @@ function doGet(e) {
       'user-scalable=no, viewport-fit=cover')
     .addMetaTag('mobile-web-app-capable', 'yes')
     .addMetaTag('apple-mobile-web-app-capable', 'yes')
-    .addMetaTag('apple-mobile-web-app-status-bar-style', 'black-translucent')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/** 아직 웹앱으로 배포하지 않았으면 getUrl() 이 실패할 수 있다. */
+function webAppUrl_() {
+  try {
+    return ScriptApp.getService().getUrl() || '';
+  } catch (err) {
+    return '';
+  }
 }
 
 /** fetch 전송 방식용 엔드포인트. google.script.run 보다 빠를 때가 있다. */
