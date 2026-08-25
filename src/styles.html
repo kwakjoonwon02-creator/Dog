@@ -1,0 +1,185 @@
+/* diep.io 배치를 그대로 따른 HUD
+   좌상단 진화트리 / 우상단 순위표 / 좌하단 스탯 / 하단중앙 점수·레벨 / 우하단 미니맵 */
+
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body {
+  width:100%; height:100%; overflow:hidden; background:#0a0b0d;
+  font-family:"Ubuntu","Trebuchet MS",-apple-system,BlinkMacSystemFont,
+              "Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;
+  font-weight:700; color:#fff;
+  -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+  overscroll-behavior:none; touch-action:none; -webkit-text-size-adjust:100%;
+}
+
+#stageWrap { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#0a0b0d; }
+#stage { position:relative; overflow:hidden; touch-action:none; box-shadow:0 0 0 1px #1c1f24; }
+#game { display:block; width:100%; height:100%; touch-action:none; }
+.hidden { display:none !important; }
+
+#hud {
+  position:absolute; inset:0; pointer-events:none;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+#hud button, #hud .ut, #hud .stat { pointer-events:auto; }
+
+/* ---------------- 순위표 (우상단) ---------------- */
+#lb { position:absolute; top:10px; right:10px; width:168px; }
+.lb-title {
+  text-align:center; font-size:17px; margin-bottom:5px;
+  -webkit-text-stroke:3.5px rgba(0,0,0,.42); paint-order:stroke fill;
+}
+.lb-row {
+  position:relative; height:17px; margin:3px 0; border-radius:9px;
+  background:rgba(0,0,0,.30); overflow:hidden;
+}
+.lb-row i { position:absolute; inset:0 auto 0 0; border-radius:9px; background:#00B2E1; }
+.lb-row span {
+  position:relative; display:block; font-size:10.5px; line-height:17px; padding:0 7px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  -webkit-text-stroke:2.6px rgba(0,0,0,.45); paint-order:stroke fill;
+}
+
+/* ---------------- 스탯 (좌하단) ---------------- */
+#statsPanel { position:absolute; left:10px; bottom:92px; width:186px; }
+#statsPanel.dim { opacity:.45; }
+.stat {
+  position:relative; height:23px; margin-top:4px; border-radius:12px; cursor:pointer;
+  background:rgba(0,0,0,.42); overflow:hidden;
+}
+.stat i { position:absolute; inset:0 auto 0 0; width:0; border-radius:12px; transition:width .1s linear; }
+.stat b, .stat u {
+  position:absolute; top:0; line-height:23px; font-size:11px; text-decoration:none;
+  -webkit-text-stroke:2.6px rgba(0,0,0,.5); paint-order:stroke fill;
+}
+.stat b { left:8px; }
+.stat u { right:7px; }
+.stat.full { opacity:.6; }
+.stat:active { transform:translateY(1px); }
+
+/* ---------------- 진화 트리 (좌상단) ---------------- */
+#upgradeTree { position:absolute; left:10px; top:10px; width:290px; }
+#utRows { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+.ut {
+  position:relative; height:72px; border-radius:6px; cursor:pointer; overflow:hidden;
+  border:3px solid rgba(0,0,0,.28); box-shadow:0 3px 0 rgba(0,0,0,.25);
+}
+.ut canvas { position:absolute; inset:0; width:100%; height:100%; }
+.ut span {
+  position:absolute; left:0; right:0; bottom:3px; text-align:center; font-size:10px;
+  -webkit-text-stroke:2.6px rgba(0,0,0,.5); paint-order:stroke fill; pointer-events:none;
+}
+.ut:active { transform:translateY(2px); box-shadow:0 1px 0 rgba(0,0,0,.25); }
+
+/* ---------------- 점수 / 레벨 (하단 중앙) ---------------- */
+#bottom { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); width:min(430px,72%); }
+.bar { position:relative; height:17px; border-radius:9px; background:rgba(0,0,0,.42); margin-top:5px; overflow:hidden; }
+.bar i { position:absolute; inset:0 auto 0 0; width:0; border-radius:9px; transition:width .15s linear; }
+.bar span {
+  position:relative; display:block; text-align:center; font-size:11px; line-height:17px;
+  -webkit-text-stroke:2.8px rgba(0,0,0,.5); paint-order:stroke fill;
+}
+.bar.score i { background:#43FF91; }
+.bar.level { height:21px; border-radius:11px; }
+.bar.level i { background:#FFDE43; border-radius:11px; }
+.bar.level span { font-size:12.5px; line-height:21px; }
+#nameTag {
+  text-align:center; font-size:19px; margin-top:5px;
+  -webkit-text-stroke:4px rgba(0,0,0,.45); paint-order:stroke fill;
+}
+
+/* ---------------- 미니맵 ---------------- */
+#minimapWrap { position:absolute; right:10px; bottom:10px; border:2px solid rgba(0,0,0,.3); border-radius:3px; overflow:hidden; }
+#minimap { display:block; width:140px; height:140px; }
+
+/* ---------------- 터치 ---------------- */
+#touchUI { position:absolute; inset:0; pointer-events:none; }
+.stick {
+  position:absolute; width:112px; height:112px; margin:-56px 0 0 -56px; border-radius:50%;
+  border:2px solid rgba(255,255,255,.26); background:rgba(255,255,255,.05); opacity:0; transition:opacity .1s;
+}
+.stick.on { opacity:1; }
+.stick i { position:absolute; left:50%; top:50%; width:48px; height:48px; margin:-24px 0 0 -24px;
+  border-radius:50%; background:rgba(255,255,255,.32); }
+
+#quickBtns { position:absolute; right:10px; top:50%; transform:translateY(-50%); display:flex; flex-direction:column; gap:6px; }
+.qb {
+  width:48px; height:42px; border:none; border-radius:8px; background:rgba(0,0,0,.4);
+  color:#fff; font-size:10px; font-weight:700; line-height:1.15; cursor:pointer;
+  box-shadow:0 3px 0 rgba(0,0,0,.3); font-family:inherit;
+}
+.qb.act { background:#43FF91; color:#0d3320; }
+.qb:active { transform:translateY(2px); box-shadow:0 1px 0 rgba(0,0,0,.3); }
+
+#perf { position:absolute; left:10px; top:10px; font-size:11px; opacity:.55; font-variant-numeric:tabular-nums; }
+#upgradeTree:not(.hidden) ~ #perf { top:auto; bottom:12px; left:206px; }
+
+#toast {
+  position:absolute; left:50%; top:14%; transform:translateX(-50%);
+  padding:8px 18px; border-radius:20px; background:rgba(0,0,0,.55); font-size:14px;
+  opacity:0; transition:opacity .2s; white-space:nowrap;
+}
+#toast.on { opacity:1; }
+
+/* ---------------- 오버레이 화면 ---------------- */
+#menu, #dead, #settings {
+  position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  background:rgba(8,9,12,.86); z-index:10; padding:16px; overflow:auto;
+}
+.panel {
+  width:min(480px,100%); background:#15191f; border:1px solid #252b33; border-radius:14px;
+  padding:22px; text-align:center; box-shadow:0 18px 50px rgba(0,0,0,.6);
+}
+.panel h1 { font-size:36px; letter-spacing:2px; }
+.panel h1 span { color:#00B2E1; }
+.panel h2 { font-size:23px; margin-bottom:12px; }
+.sub { font-size:11px; opacity:.5; margin:5px 0 16px; font-weight:600; }
+
+#nameInput, #roomInput {
+  width:100%; padding:12px 14px; font-size:16px; border-radius:9px; border:1px solid #2b323b;
+  background:#0d1115; color:#fff; text-align:center; font-family:inherit; font-weight:700;
+}
+#roomInput { padding:9px; font-size:14px; margin-top:3px; }
+#nameInput:focus, #roomInput:focus { outline:none; border-color:#00B2E1; }
+
+.tabs { display:flex; gap:6px; margin-top:12px; }
+.tab {
+  flex:1; padding:10px; border:none; border-radius:8px; background:#1d232b; color:#8b97a6;
+  font-family:inherit; font-weight:700; font-size:13px; cursor:pointer;
+}
+.tab.on { background:#00B2E1; color:#04222c; }
+
+.panel button#playBtn, .panel button#againBtn, .panel button#closeSet {
+  width:100%; margin-top:12px; padding:14px; font-size:17px; font-weight:800; border:none;
+  border-radius:9px; background:#00B2E1; color:#04222c; cursor:pointer; font-family:inherit;
+  box-shadow:0 4px 0 #0089ad;
+}
+.panel button.ghost {
+  width:100%; margin-top:8px; padding:11px; font-size:14px; font-weight:700; border:none;
+  border-radius:9px; background:#232a33; color:#aab4c0; cursor:pointer; font-family:inherit;
+}
+.panel button:active { transform:translateY(2px); box-shadow:none; }
+
+.opts { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+.opts label { font-size:11px; text-align:left; opacity:.7; font-weight:600; }
+.opts select {
+  width:100%; margin-top:3px; padding:9px; border-radius:8px; border:1px solid #2b323b;
+  background:#0d1115; color:#fff; font-size:13px; font-family:inherit; font-weight:600;
+}
+
+.note { margin-top:12px; font-size:10.5px; line-height:1.7; opacity:.5; font-weight:500; text-align:left; }
+.note b { color:#FFE869; opacity:.85; }
+.help { margin-top:12px; font-size:10.5px; line-height:1.7; opacity:.45; font-weight:500; text-align:left; }
+.help b { color:#FFE869; opacity:.85; }
+.hs { margin-top:12px; font-size:11px; opacity:.55; text-align:left; font-weight:600; }
+.hs div { display:flex; justify-content:space-between; padding:2px 0; }
+
+#deadStats { font-size:13px; line-height:1.9; opacity:.85; margin-bottom:6px; font-weight:600; }
+#deadStats b { color:#FFE869; font-size:22px; }
+
+@media (max-width:560px) {
+  #statsPanel { width:150px; bottom:80px; }
+  #upgradeTree { width:222px; }
+  #minimap { width:104px; height:104px; }
+  .panel h1 { font-size:27px; }
+  #lb { width:140px; }
+}

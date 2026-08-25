@@ -1,0 +1,472 @@
+<script>
+'use strict';
+/* =========================================================================
+   부팅 / 게임 루프 / HUD
+   루프는 프레임마다 입력을 즉시 읽어 그대로 시뮬레이션에 넣는다(큐 없음).
+   보간을 쓰지 않고 최신 상태를 그대로 그리므로 화면 지연이 추가되지 않는다.
+   ========================================================================= */
+
+var Settings = {
+  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto'
+};
+
+var Game = {
+  running: false, paused: false, mode: 'single',
+  last: 0, acc: 0, fps: 60, fpsAcc: 0, fpsN: 0, fpsT: 0,
+  dead: false, startedAt: 0
+};
+
+var $ = function (id) { return document.getElementById(id); };
+var el = {};
+
+/* ---------------------------------------------------------------- 부팅 */
+function boot() {
+  el.stage = $('stage');
+  el.canvas = $('game');
+  el.hud = $('hud');
+  el.menu = $('menu');
+  el.dead = $('dead');
+  el.settings = $('settings');
+  el.lbRows = $('lbRows');
+  el.statsPanel = $('statsPanel');
+  el.upgradeTree = $('upgradeTree');
+  el.utRows = $('utRows');
+  el.scoreFill = $('scoreFill');
+  el.scoreText = $('scoreText');
+  el.levelFill = $('levelFill');
+  el.levelText = $('levelText');
+  el.nameTag = $('nameTag');
+  el.minimap = $('minimap');
+  el.perf = $('perf');
+  el.toast = $('toast');
+  el.touchUI = $('touchUI');
+  el.stickL = $('stickL');
+  el.stickR = $('stickR');
+  el.mctx = el.minimap.getContext('2d');
+
+  loadSettings();
+  Screen.init(el.canvas, el.stage);
+  Screen.setMode(Settings.ratio);
+  Screen.setQuality(Settings.quality);
+  Input.init(el.stage, Screen);
+
+  buildStatPanel();
+  wireMenu();
+  wireSettings();
+  renderHighScores(window.BOOT_SCORES || []);
+
+  UIEvents.onStatKey = function (i) { tryStat(i); };
+  UIEvents.onUpgradeKey = function (i) { tryUpgradeIndex(i); };
+  UIEvents.onToggle = function () { refreshQuickButtons(); };
+  UIEvents.onStick = function () { updateSticks(); };
+  UIEvents.onBecameHost = function () {
+    if (Game.wantBots) { World.ensureBots(Game.wantBots); toast('호스트가 되었습니다'); }
+  };
+
+  requestAnimationFrame(loop);
+}
+
+/* ------------------------------------------------------------ 설정 저장 */
+function loadSettings() {
+  try {
+    var raw = localStorage.getItem('diepArena.settings');
+    if (raw) {
+      var s = JSON.parse(raw);
+      for (var k in s) if (Settings.hasOwnProperty(k)) Settings[k] = s[k];
+    }
+    var n = localStorage.getItem('diepArena.name');
+    if (n) $('nameInput').value = n;
+    var r = localStorage.getItem('diepArena.room');
+    if (r) $('roomInput').value = r;
+  } catch (e) { /* 무시 */ }
+}
+function saveSettings() {
+  try { localStorage.setItem('diepArena.settings', JSON.stringify(Settings)); } catch (e) { }
+}
+
+/* ------------------------------------------------------------ 메뉴 */
+function wireMenu() {
+  $('ratioSel').value = Settings.ratio;
+  $('qualSel').value = String(Settings.quality);
+  $('ratioSel').onchange = function () { Settings.ratio = this.value; Screen.setMode(this.value); saveSettings(); };
+  $('qualSel').onchange = function () { Settings.quality = +this.value; Screen.setQuality(+this.value); saveSettings(); };
+
+  var tabs = document.querySelectorAll('.tab');
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].onclick = function () {
+      for (var j = 0; j < tabs.length; j++) tabs[j].classList.remove('on');
+      this.classList.add('on');
+      Game.mode = this.dataset.mode;
+      $('soloOpts').classList.toggle('hidden', Game.mode !== 'single');
+      $('multiOpts').classList.toggle('hidden', Game.mode !== 'multi');
+    };
+  }
+
+  $('playBtn').onclick = function () { startGame(); };
+  $('againBtn').onclick = function () { el.dead.classList.add('hidden'); startGame(); };
+  $('menuBtn').onclick = function () {
+    el.dead.classList.add('hidden');
+    el.hud.classList.add('hidden');
+    el.menu.classList.remove('hidden');
+    Game.running = false;
+    Net.leave();
+  };
+
+  $('btnAutoFire').onclick = function () { Input.autoFire = !Input.autoFire; refreshQuickButtons(); };
+  $('btnAutoSpin').onclick = function () { Input.autoSpin = !Input.autoSpin; refreshQuickButtons(); };
+  $('btnFull').onclick = toggleFullscreen;
+  $('btnMenu').onclick = function () { el.settings.classList.remove('hidden'); };
+}
+
+function wireSettings() {
+  var r2 = $('ratioSel2'), q2 = $('qualSel2');
+  r2.innerHTML = $('ratioSel').innerHTML; r2.value = Settings.ratio;
+  q2.innerHTML = $('qualSel').innerHTML; q2.value = String(Settings.quality);
+  r2.onchange = function () { Settings.ratio = this.value; Screen.setMode(this.value); $('ratioSel').value = this.value; saveSettings(); };
+  q2.onchange = function () { Settings.quality = +this.value; Screen.setQuality(+this.value); $('qualSel').value = this.value; saveSettings(); };
+  $('gridSel').value = Settings.grid ? '1' : '0';
+  $('fpsSel').value = Settings.fps ? '1' : '0';
+  $('gridSel').onchange = function () { Settings.grid = this.value === '1'; saveSettings(); };
+  $('transSel').value = Settings.transport;
+  $('transSel').onchange = function () {
+    Settings.transport = this.value; saveSettings();
+    if (Net.active) toast('다음 접속부터 적용됩니다');
+  };
+  $('fpsSel').onchange = function () { Settings.fps = this.value === '1'; el.perf.style.display = Settings.fps ? '' : 'none'; saveSettings(); };
+  $('closeSet').onclick = function () { el.settings.classList.add('hidden'); };
+}
+
+function toggleFullscreen() {
+  var d = document, e = d.documentElement;
+  if (!d.fullscreenElement && !d.webkitFullscreenElement) {
+    (e.requestFullscreen || e.webkitRequestFullscreen || function () { }).call(e);
+  } else {
+    (d.exitFullscreen || d.webkitExitFullscreen || function () { }).call(d);
+  }
+}
+
+/* ------------------------------------------------------------ 게임 시작 */
+function startGame() {
+  var name = ($('nameInput').value || '').trim().slice(0, 16) || 'unnamed';
+  try { localStorage.setItem('diepArena.name', name); } catch (e) { }
+
+  el.menu.classList.add('hidden');
+  el.dead.classList.add('hidden');
+  el.hud.classList.remove('hidden');
+  el.perf.style.display = Settings.fps ? '' : 'none';
+  Game.dead = false;
+  Game.startedAt = performance.now();
+
+  if (Game.mode === 'multi') {
+    var room = ($('roomInput').value || '').trim().slice(0, 20) || 'arena';
+    try { localStorage.setItem('diepArena.room', room); } catch (e) { }
+    var bots = +$('mbotSel').value || 0;
+    Net.leave();
+    Net.onError = function (m) { toast('연결 오류: ' + m); };
+    Game.wantBots = bots;
+    Net.join(room, name, { bots: bots, transport: Settings.transport === 'auto' ? null : Settings.transport },
+      function (seed) {
+        /* 탱크는 그대로 두고 도형 배치만 방 시드에 맞춘다 */
+        World.reseedShapes(seed);
+        if (Net.isHost && bots) World.ensureBots(bots);
+        toast('방 "' + room + '" 접속 · ' + Net.transportName + ' · ' + Net.peerCount + '명');
+      });
+    /* 시드를 기다리지 않고 바로 플레이 시작 */
+    beginWorld(name, 1, 0);
+  } else {
+    Net.leave();
+    beginWorld(name, (Math.random() * 0x7FFFFFFF) | 0, +$('botSel').value);
+  }
+}
+
+function beginWorld(name, seed, bots) {
+  World.init({ name: name, seed: seed, bots: bots, shapeCount: TUNE.shapeCount });
+  var p = World.player;
+  Cam.update(p.x, p.y, p.def.ff, p.level, Screen, true);
+  Game.running = true;
+  Game.last = performance.now();
+  Game.acc = 0;
+  buildUpgradeTree();
+  refreshQuickButtons();
+  el.nameTag.textContent = name;
+}
+
+/* ------------------------------------------------------------ 루프 */
+function loop(now) {
+  requestAnimationFrame(loop);
+  var dt = (now - Game.last) / 1000;
+  Game.last = now;
+  if (dt > TUNE.maxFrame) dt = TUNE.maxFrame;
+  if (dt < 0) dt = 0;
+
+  if (Game.running) {
+    var p = World.player;
+    Input.sample(Screen, Cam);
+
+    if (p && p.alive && !p.dying) {
+      p.mvx = Input.moveX; p.mvy = Input.moveY;
+      p.aimX = Input.aimX; p.aimY = Input.aimY;
+      p.firing = Input.fire;
+      p.repel = Input.repel;
+      p.autoSpin = Input.autoSpin;
+    }
+
+    /* 고정 스텝으로 쪼개되 보간은 하지 않는다(지연 최소화) */
+    var left = dt, guard = 0;
+    while (left > 0.0000001 && guard++ < 6) {
+      var s = Math.min(left, TUNE.substep);
+      World.step(s);
+      left -= s;
+    }
+
+    Net.update(dt);
+
+    if (p) {
+      var alive = p.alive && !p.dying;
+      Cam.update(alive ? p.x : Cam.x, alive ? p.y : Cam.y, p.def.ff, p.level, Screen, false);
+      if (!p.alive && !Game.dead) onPlayerDead(p);
+    }
+
+    Render.frame(Screen, Cam, World);
+    hud(now, dt);
+    drainEvents();
+  }
+
+  /* FPS */
+  Game.fpsAcc += dt; Game.fpsN++;
+  if (Game.fpsAcc >= 0.5) {
+    Game.fps = Game.fpsN / Game.fpsAcc;
+    Game.fpsAcc = 0; Game.fpsN = 0;
+  }
+}
+
+/* ------------------------------------------------------------ 사망 */
+function onPlayerDead(p) {
+  Game.dead = true;
+  if (Net.active) Net.sendDeath(p.killer && p.killer.isRemote ? p.killer.netId : '');
+  var secs = ((performance.now() - Game.startedAt) / 1000) | 0;
+  $('deadStats').innerHTML =
+    '<div><b>' + (p.scoreVal | 0).toLocaleString() + '</b> Score</div>' +
+    '<div>Lv ' + p.level + ' &middot; ' + p.def.n + '</div>' +
+    '<div>' + p.kills + ' kills &middot; ' + ((secs / 60) | 0) + 'm ' + (secs % 60) + 's</div>' +
+    (p.killer ? '<div style="opacity:.6">killed by ' + escapeHtml(p.killer.name) + '</div>' : '');
+  el.dead.classList.remove('hidden');
+
+  var t = Net.transport || pickTransport();
+  if (t.call) {
+    t.call('submitScore', { name: p.name, score: p.scoreVal | 0, level: p.level, tank: p.def.n },
+           function (list) { renderHighScores(list || []); });
+  }
+}
+
+/* ------------------------------------------------------------ HUD */
+var hudT = 0;
+function hud(now, dt) {
+  var p = World.player;
+  if (!p) return;
+
+  /* 점수 / 레벨 바 */
+  var cur = levelToScore(p.level), next = levelToScore(p.level + 1);
+  var prog = p.level >= MAX_PLAYER_LEVEL ? 1 : clamp((p.scoreVal - cur) / Math.max(1, next - cur), 0, 1);
+  el.levelFill.style.width = (prog * 100).toFixed(1) + '%';
+  el.levelText.textContent = 'Lv ' + p.level + ' ' + p.def.n;
+
+  var leader = 1;
+  for (var i = 0; i < World.tanks.length; i++) if (World.tanks[i].scoreVal > leader) leader = World.tanks[i].scoreVal;
+  el.scoreFill.style.width = (clamp(p.scoreVal / leader, 0, 1) * 100).toFixed(1) + '%';
+  el.scoreText.textContent = 'Score: ' + (p.scoreVal | 0).toLocaleString();
+
+  updateStatPanel(p);
+
+  /* 무거운 것들은 초당 10회만 */
+  hudT += dt;
+  if (hudT >= 0.1) {
+    hudT = 0;
+    updateLeaderboard(p);
+    Render.minimap(el.mctx, World, el.minimap.width);
+    if (Settings.fps) {
+      var txt = Math.round(Game.fps) + ' FPS';
+      if (Net.active) txt += ' · ' + Math.round(Net.rtt) + 'ms · ' + Net.peerCount + '명' + (Net.isHost ? ' (호스트)' : '');
+      el.perf.textContent = txt;
+    }
+    if (upgradeTreeDirty(p)) buildUpgradeTree();
+  }
+  updateSticks();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+}
+
+/* ------------------------------------------------------- 순위표 */
+var lbRowPool = [];
+function updateLeaderboard(me) {
+  var list = World.tanks.filter(function (t) { return t.alive && !t.dying; });
+  list.sort(function (a, b) { return b.scoreVal - a.scoreVal; });
+  var n = Math.min(10, list.length);
+  var top = list.length ? Math.max(1, list[0].scoreVal) : 1;
+
+  while (lbRowPool.length < n) {
+    var d = document.createElement('div');
+    d.className = 'lb-row';
+    d.innerHTML = '<i></i><span></span>';
+    el.lbRows.appendChild(d);
+    lbRowPool.push(d);
+  }
+  for (var i = 0; i < lbRowPool.length; i++) {
+    var row = lbRowPool[i];
+    if (i >= n) { row.style.display = 'none'; continue; }
+    row.style.display = '';
+    var t = list[i];
+    row.firstChild.style.width = (clamp(t.scoreVal / top, 0.02, 1) * 100).toFixed(1) + '%';
+    row.firstChild.style.background = t === me ? COLOR.ScoreboardBar : t.color;
+    row.lastChild.textContent = (t.scoreVal | 0).toLocaleString() + '  ' + t.name;
+  }
+}
+
+/* ------------------------------------------------- 스탯 업그레이드 */
+var statEls = [];
+function buildStatPanel() {
+  el.statsPanel.innerHTML = '';
+  statEls.length = 0;
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var d = document.createElement('div');
+    d.className = 'stat';
+    d.innerHTML = '<i></i><b></b><u></u>';
+    (function (idx) { d.onclick = function () { tryStat(idx); }; })(i);
+    el.statsPanel.appendChild(d);
+    statEls.push(d);
+  }
+}
+
+/* diep 은 아래에서 위로 Health Regen -> Movement Speed 순서로 보여준다 */
+var STAT_UI_ORDER = [S_REGEN, S_HP, S_BODY, S_BSPEED, S_PEN, S_DMG, S_RELOAD, S_SPEED];
+var STAT_COLORS = ['#89FF69', '#FF7979', '#FF80D2', '#8A6EFF',
+                   '#8ABEFF', '#F177DD', '#7DE3E3', '#FFE869'];
+
+function tryStat(uiIndex) {
+  var p = World.player;
+  if (!p || !p.alive) return;
+  var s = STAT_UI_ORDER[uiIndex];
+  if (upgradeStat(p, s)) { /* 성공 */ }
+}
+
+function updateStatPanel(p) {
+  var names = p.def.st || STAT_NAMES;
+  var show = p.statsAvailable > 0;
+  el.statsPanel.classList.toggle('dim', !show);
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var s = STAT_UI_ORDER[i], d = statEls[i];
+    var lv = p.stat[s];
+    if (d._lv !== lv || d._n !== names[s] || d._av !== show) {
+      d._lv = lv; d._n = names[s]; d._av = show;
+      d.firstChild.style.width = (lv / MAX_STAT * 100) + '%';
+      d.firstChild.style.background = STAT_COLORS[i];
+      d.children[1].textContent = '[' + (i + 1) + '] ' + names[s];
+      d.children[2].textContent = lv + '/' + MAX_STAT;
+      d.classList.toggle('full', lv >= MAX_STAT);
+    }
+  }
+}
+
+/* --------------------------------------------------- 탱크 진화 트리 */
+var utState = '';
+function upgradeTreeDirty(p) {
+  var ups = availableUpgrades(p);
+  var key = p.def.id + ':' + ups.map(function (d) { return d.id; }).join(',');
+  return key !== utState;
+}
+
+function buildUpgradeTree() {
+  var p = World.player;
+  if (!p) return;
+  var ups = availableUpgrades(p);
+  utState = p.def.id + ':' + ups.map(function (d) { return d.id; }).join(',');
+  el.utRows.innerHTML = '';
+  el.upgradeTree.classList.toggle('hidden', ups.length === 0);
+  if (!ups.length) return;
+
+  var keys = 'YUIOHJKL';
+  for (var i = 0; i < ups.length; i++) {
+    var d = ups[i];
+    var btn = document.createElement('div');
+    btn.className = 'ut';
+    btn.style.background = COLOR.Tank;
+    var cv = document.createElement('canvas');
+    cv.width = 132; cv.height = 100;
+    btn.appendChild(cv);
+    var sp = document.createElement('span');
+    sp.textContent = (i < keys.length ? '[' + keys[i] + '] ' : '') + d.n;
+    btn.appendChild(sp);
+    (function (id) { btn.onclick = function () { upgradeTank(World.player, id); buildUpgradeTree(); }; })(d.id);
+    el.utRows.appendChild(btn);
+    Render.preview(cv.getContext('2d'), d, cv.width, cv.height, COLOR.Tank);
+  }
+}
+
+function tryUpgradeIndex(i) {
+  var p = World.player;
+  if (!p || !p.alive) return;
+  var ups = availableUpgrades(p);
+  if (i >= 0 && i < ups.length) { upgradeTank(p, ups[i].id); buildUpgradeTree(); }
+}
+
+/* ------------------------------------------------------ 터치 스틱 */
+function updateSticks() {
+  if (!Input.touch) { el.touchUI.classList.add('hidden'); return; }
+  el.touchUI.classList.remove('hidden');
+  stick(el.stickL, Input.padL);
+  stick(el.stickR, Input.padR);
+}
+function stick(node, pad) {
+  if (!pad.on) { node.classList.remove('on'); return; }
+  node.classList.add('on');
+  node.style.left = pad.ox + 'px';
+  node.style.top = pad.oy + 'px';
+  var dx = pad.x - pad.ox, dy = pad.y - pad.oy;
+  var d = Math.sqrt(dx * dx + dy * dy), max = 40;
+  if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+  node.firstChild.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+}
+
+function refreshQuickButtons() {
+  $('btnAutoFire').classList.toggle('act', Input.autoFire);
+  $('btnAutoSpin').classList.toggle('act', Input.autoSpin);
+}
+
+/* ------------------------------------------------------ 알림 / 기타 */
+var toastT = 0;
+function toast(msg) {
+  el.toast.textContent = msg;
+  el.toast.classList.add('on');
+  clearTimeout(toastT);
+  toastT = setTimeout(function () { el.toast.classList.remove('on'); }, 2200);
+}
+
+function drainEvents() {
+  var ev = World.events;
+  for (var i = 0; i < ev.length; i++) {
+    var e = ev[i];
+    if (e.k === 'kill') toast('You killed ' + e.v);
+    else if (e.k === 'tank') toast(e.v);
+  }
+  ev.length = 0;
+}
+
+function renderHighScores(list) {
+  var box = $('hsBox');
+  if (!list || !list.length) { box.innerHTML = ''; return; }
+  var h = '<div style="opacity:.5;margin-bottom:4px">최고 점수</div>';
+  for (var i = 0; i < Math.min(5, list.length); i++) {
+    h += '<div><span>' + (i + 1) + '. ' + escapeHtml(list[i].name) + '</span><span>' +
+         (list[i].score | 0).toLocaleString() + '</span></div>';
+  }
+  box.innerHTML = h;
+}
+
+TUNE.maxFrame = 1 / 12;
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
+</script>

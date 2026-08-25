@@ -1,0 +1,164 @@
+<!-- Diep Arena :: Google Apps Script Web App -->
+<script>
+  window.BOOT_SCORES = <?!= bootScores ?>;
+  window.EXEC_URL = "<?!= execUrl ?>";
+</script>
+<style><?!= include('styles'); ?></style>
+
+<div id="stageWrap">
+  <div id="stage">
+    <canvas id="game"></canvas>
+
+    <!-- ============================ HUD ============================ -->
+    <div id="hud" class="hidden">
+      <!-- 좌상단: 탱크 진화 -->
+      <div id="upgradeTree" class="hidden">
+        <div id="utRows"></div>
+      </div>
+
+      <!-- 우상단: 순위표 -->
+      <div id="lb">
+        <div class="lb-title">Scoreboard</div>
+        <div id="lbRows"></div>
+      </div>
+
+      <!-- 좌하단: 스탯 -->
+      <div id="statsPanel"></div>
+
+      <!-- 하단 중앙: 점수 / 레벨 -->
+      <div id="bottom">
+        <div class="bar score"><i id="scoreFill"></i><span id="scoreText">Score: 0</span></div>
+        <div class="bar level"><i id="levelFill"></i><span id="levelText">Lv 1 Tank</span></div>
+        <div id="nameTag">unnamed</div>
+      </div>
+
+      <!-- 우하단: 미니맵 -->
+      <div id="minimapWrap"><canvas id="minimap" width="160" height="160"></canvas></div>
+
+      <div id="touchUI" class="hidden">
+        <div id="stickL" class="stick"><i></i></div>
+        <div id="stickR" class="stick"><i></i></div>
+      </div>
+
+      <div id="quickBtns">
+        <button class="qb" id="btnAutoFire" type="button">AUTO<br>FIRE</button>
+        <button class="qb" id="btnAutoSpin" type="button">AUTO<br>SPIN</button>
+        <button class="qb" id="btnFull" type="button">전체<br>화면</button>
+        <button class="qb" id="btnMenu" type="button">설정</button>
+      </div>
+
+      <div id="perf"></div>
+      <div id="toast"></div>
+    </div>
+
+    <!-- ========================== 시작 화면 ========================== -->
+    <div id="menu">
+      <div class="panel">
+        <h1>DIEP <span>ARENA</span></h1>
+        <p class="sub">ABCxFF/diepcustom 데이터 기반 · Google Apps Script 단독 구동</p>
+
+        <input id="nameInput" maxlength="16" placeholder="닉네임" autocomplete="off"
+               autocorrect="off" autocapitalize="off" spellcheck="false">
+
+        <div class="tabs">
+          <button class="tab on" data-mode="single" type="button">혼자하기</button>
+          <button class="tab" data-mode="multi" type="button">멀티플레이</button>
+        </div>
+
+        <div id="soloOpts" class="opts">
+          <label>봇 수
+            <select id="botSel">
+              <option value="6">6</option>
+              <option value="12" selected>12</option>
+              <option value="18">18</option>
+              <option value="0">없음</option>
+            </select>
+          </label>
+          <label>화면 비율
+            <select id="ratioSel">
+              <option value="ipad">아이패드 4:3</option>
+              <option value="ipadpro">아이패드 프로 4.3:3</option>
+              <option value="wide">16:10</option>
+              <option value="hd">16:9</option>
+              <option value="fill">꽉 채우기</option>
+            </select>
+          </label>
+          <label>화질
+            <select id="qualSel">
+              <option value="2">고화질 (Retina)</option>
+              <option value="1.5">균형</option>
+              <option value="1">성능 우선</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="multiOpts" class="opts hidden">
+          <label>방 이름
+            <input id="roomInput" maxlength="20" placeholder="arena" autocomplete="off"
+                   autocorrect="off" autocapitalize="off" spellcheck="false">
+          </label>
+          <label>봇 수 (호스트만)
+            <select id="mbotSel">
+              <option value="0" selected>없음</option>
+              <option value="4">4</option>
+              <option value="8">8</option>
+            </select>
+          </label>
+        </div>
+
+        <button id="playBtn" type="button">시작</button>
+
+        <p class="note" id="multiNote">
+          같은 <b>방 이름</b>을 입력하면 함께 플레이합니다. Apps Script 는 WebSocket 을 못 쓰므로
+          요청을 항상 2개 물려두는 방식으로 지연을 RTT 수준까지 낮췄습니다.
+          내 탱크와 내 탄환은 100% 로컬에서 돌아가 조작 지연은 0 입니다.
+        </p>
+
+        <div class="help">
+          <b>PC</b> 이동 WASD/방향키 · 조준 마우스 · 발사 좌클릭/스페이스 · 드론 밀기 우클릭<br>
+          자동발사 E · 자동회전 C · 스탯 1~8 · 진화 Y U I O H J K L<br>
+          <b>아이패드</b> 왼쪽 드래그 이동 · 오른쪽 드래그 조준+발사 · 버튼으로 스탯/진화 선택
+        </div>
+
+        <div id="hsBox" class="hs"></div>
+      </div>
+    </div>
+
+    <!-- ========================== 사망 화면 ========================== -->
+    <div id="dead" class="hidden">
+      <div class="panel">
+        <h2>You were destroyed</h2>
+        <div id="deadStats"></div>
+        <button id="againBtn" type="button">다시 시작</button>
+        <button id="menuBtn" class="ghost" type="button">메뉴로</button>
+      </div>
+    </div>
+
+    <!-- ============================ 설정 ============================ -->
+    <div id="settings" class="hidden">
+      <div class="panel">
+        <h2>설정</h2>
+        <div class="opts">
+          <label>화면 비율<select id="ratioSel2"></select></label>
+          <label>화질<select id="qualSel2"></select></label>
+          <label>격자<select id="gridSel"><option value="1">켜기</option><option value="0">끄기</option></select></label>
+          <label>FPS/핑<select id="fpsSel"><option value="1">켜기</option><option value="0">끄기</option></select></label>
+          <label>멀티 전송<select id="transSel">
+            <option value="auto">자동</option>
+            <option value="gas">google.script.run</option>
+            <option value="fetch">fetch (더 빠를 수 있음)</option>
+            <option value="local">이 브라우저 안에서만</option>
+          </select></label>
+        </div>
+        <button id="closeSet" type="button">닫기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<?!= include('js_data'); ?>
+<?!= include('js_engine'); ?>
+<?!= include('js_net'); ?>
+<?!= include('js_world'); ?>
+<?!= include('js_render'); ?>
+<?!= include('js_main'); ?>

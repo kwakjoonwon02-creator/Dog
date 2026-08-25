@@ -1,0 +1,468 @@
+<script>
+'use strict';
+/* =========================================================================
+   렌더러
+   형상 수치는 전부 js_data.html(= diepcustom 저장소)에서 온다.
+   diep.io 클라이언트 자체는 비공개 WASM 이라 저장소에 렌더 코드가 없다.
+   따라서 "무엇을 어떤 크기로 그릴지"는 저장소 데이터를 그대로 따르고,
+   배경색처럼 저장소에 없는 값만 diep.io 클라이언트의 알려진 값을 쓴다.
+   ========================================================================= */
+
+/* 저장소에 없는 값 (비공개 클라이언트 소유) - diep.io 실제 화면 기준 */
+var BG_IN = '#CDCDCD';           // 경기장 안쪽
+var BG_OUT = '#B2B2B2';          // 경기장 바깥
+var GRID_LINE = 'rgba(0,0,0,0.07)';
+var GRID_CELL = 50;              // 격자 한 칸 = 탱크 반지름
+var TRAPEZOID_RATIO = 0.7;       // 사다리꼴 포신의 좁은 쪽 비율
+var STROKE_SHADE = 0.75;         // 테두리 = 본체색 * 0.75
+var BORDER_SCALE = 0.5;          // borderWidth(15) 를 선 두께로 환산
+
+var Render = {
+  ctx: null,
+  vx0: 0, vy0: 0, vx1: 0, vy1: 0,
+
+  frame: function (screen, cam, W) {
+    var ctx = screen.ctx, dpr = screen.dpr, s = cam.scale;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    /* 화면 -> 월드 가시영역 */
+    var hw = screen.w / 2 / s, hh = screen.h / 2 / s;
+    this.vx0 = cam.x - hw; this.vx1 = cam.x + hw;
+    this.vy0 = cam.y - hh; this.vy1 = cam.y + hh;
+
+    this.background(ctx, screen, cam, W);
+
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (screen.w / 2 - cam.x * s), dpr * (screen.h / 2 - cam.y * s));
+    ctx.lineJoin = 'round';
+
+    var i, n, e;
+    for (i = 0, n = W.shapes.length; i < n; i++) { e = W.shapes[i]; if (this.vis(e)) this.shape(ctx, e); }
+    for (i = 0, n = W.projs.length; i < n; i++) { e = W.projs[i]; if (this.vis(e)) this.proj(ctx, e); }
+    for (i = 0, n = W.tanks.length; i < n; i++) { e = W.tanks[i]; if (e.alive && this.vis(e)) this.tank(ctx, e); }
+
+    this.particles(ctx, W);
+
+    /* 이름 / 체력바는 화면 좌표로 그려야 크기가 일정하다 */
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.overlays(ctx, screen, cam, W);
+  },
+
+  vis: function (e) {
+    if (!e.alive) return false;
+    var m = e.r + 60;
+    return e.x + m > this.vx0 && e.x - m < this.vx1 && e.y + m > this.vy0 && e.y - m < this.vy1;
+  },
+
+  /* ------------------------------------------------------------ 배경 */
+  background: function (ctx, screen, cam, W) {
+    var s = cam.scale, h = W.half;
+    ctx.fillStyle = BG_OUT;
+    ctx.fillRect(0, 0, screen.w, screen.h);
+
+    /* 경기장 안쪽 */
+    var sx = screen.w / 2 + (-h - cam.x) * s;
+    var sy = screen.h / 2 + (-h - cam.y) * s;
+    var sw = h * 2 * s;
+    ctx.fillStyle = BG_IN;
+    ctx.fillRect(sx, sy, sw, sw);
+
+    if (!Settings.grid) return;
+    var cell = GRID_CELL * s;
+    if (cell < 6) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.strokeStyle = GRID_LINE;
+    ctx.lineWidth = 1;
+    var ox = (screen.w / 2 - cam.x * s) % cell;
+    var oy = (screen.h / 2 - cam.y * s) % cell;
+    for (var x = ox; x < screen.w; x += cell) { ctx.moveTo(x + 0.5 | 0, 0); ctx.lineTo(x + 0.5 | 0, screen.h); }
+    for (var y = oy; y < screen.h; y += cell) { ctx.moveTo(0, y + 0.5 | 0); ctx.lineTo(screen.w, y + 0.5 | 0); }
+    ctx.stroke();
+    ctx.restore();
+  },
+
+  /* ------------------------------------------------------- 다각형 경로 */
+  poly: function (ctx, x, y, r, sides, angle) {
+    ctx.beginPath();
+    if (sides <= 1) { ctx.arc(x, y, r, 0, TAU); return; }
+    if (sides === 2) {                                   // 직사각형 몸통
+      var c = Math.cos(angle), sn = Math.sin(angle), w = r * 0.6;
+      ctx.moveTo(x + c * r - sn * w, y + sn * r + c * w);
+      ctx.lineTo(x - c * r - sn * w, y - sn * r + c * w);
+      ctx.lineTo(x - c * r + sn * w, y - sn * r - c * w);
+      ctx.lineTo(x + c * r + sn * w, y + sn * r - c * w);
+      ctx.closePath();
+      return;
+    }
+    var step = TAU / sides;
+    ctx.moveTo(x + Math.cos(angle) * r, y + Math.sin(angle) * r);
+    for (var i = 1; i < sides; i++) {
+      var a = angle + step * i;
+      ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    }
+    ctx.closePath();
+  },
+
+  /** 트랩(StyleFlags.isStar) - 꼭짓점 사이가 안쪽으로 파인 별 */
+  star: function (ctx, x, y, r, sides, angle) {
+    ctx.beginPath();
+    var step = PI / sides, inner = r * 0.5;
+    for (var i = 0; i < sides * 2; i++) {
+      var rr = (i & 1) ? inner : r;
+      var a = angle + step * i;
+      var px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  },
+
+  fillStroke: function (ctx, color, lw, alpha) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = shade(color, STROKE_SHADE);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  },
+
+  /* ------------------------------------------------------------ 도형 */
+  shape: function (ctx, e) {
+    var a = 1, r = e.r;
+    if (e.dying) { a = 1 - e.dying; r *= 1 + e.dying * 0.25; }
+    this.poly(ctx, e.x, e.y, r, e.sides, e.angle);
+    var col = e.hurt > 0.05 ? mixWhite(e.color, e.hurt * 0.55) : e.color;
+    this.fillStroke(ctx, col, r * 0.16, a);
+  },
+
+  /* ---------------------------------------------------------- 발사체 */
+  proj: function (ctx, e) {
+    var a = e.opacity, r = e.r;
+    if (e.dying) { a *= 1 - e.dying; r *= 1 + e.dying * 0.3; }
+    var col = e.hurt > 0.05 ? mixWhite(e.color, e.hurt * 0.5) : e.color;
+    var lw = Math.max(1.6, r * 0.3);
+
+    if (e.sub === P_ROCKET || e.sub === P_SKIMMER) {
+      /* 자체 포신 먼저 */
+      var sc = e.rocketScale || (r / 50);
+      for (var i = 0; i < e.subBarrels.length; i++) this.barrel(ctx, e, e.subBarrels[i].def, sc, e.angle, a);
+    }
+
+    if (e.isStar) this.star(ctx, e.x, e.y, r, e.sides, e.angle);
+    else this.poly(ctx, e.x, e.y, r, e.sides, e.angle);
+    this.fillStroke(ctx, col, lw, a);
+  },
+
+  /* ------------------------------------------------------------ 포신 */
+  barrel: function (ctx, owner, bd, scaleFactor, ownerAngle, alpha, colorOverride) {
+    var size = bd.s * scaleFactor;
+    var width = bd.w * scaleFactor;
+    var off = bd.o * scaleFactor;
+    var dist = (bd.ds || 0) * scaleFactor;
+    var ang = ownerAngle + bd.a;
+    var c = Math.cos(ang), s = Math.sin(ang);
+
+    /* 포신 로컬좌표: (dist, ±w/2) ~ (dist+size, ±w/2), 수직으로 off 만큼 이동 */
+    var hw0 = width / 2, hw1 = width / 2;
+    if (bd.tz) {
+      /* trapezoidDirection 0 = 뿌리가 좁고 끝이 넓다, PI = 반대 */
+      if (Math.abs(bd.tzd) < 0.001) hw0 = width / 2 * TRAPEZOID_RATIO;
+      else hw1 = width / 2 * TRAPEZOID_RATIO;
+    }
+    var x0 = dist, x1 = dist + size;
+    ctx.beginPath();
+    ctx.moveTo(owner.x + c * x0 - s * (off - hw0), owner.y + s * x0 + c * (off - hw0));
+    ctx.lineTo(owner.x + c * x1 - s * (off - hw1), owner.y + s * x1 + c * (off - hw1));
+    ctx.lineTo(owner.x + c * x1 - s * (off + hw1), owner.y + s * x1 + c * (off + hw1));
+    ctx.lineTo(owner.x + c * x0 - s * (off + hw0), owner.y + s * x0 + c * (off + hw0));
+    ctx.closePath();
+    this.fillStroke(ctx, colorOverride || COLOR.Barrel, width * 0.18, alpha);
+  },
+
+  /**
+   * Addons.ts 의 launcher / pronounced 판.
+   * 원본에서 판은 탱크의 자식이므로 위치(offsetRatio)는 탱크 각도 방향으로 재고,
+   * 모양의 회전(angle)은 판 자신에게만 적용된다.
+   */
+  plate: function (ctx, t, p, alpha) {
+    var size = p.sizeRatio * t.r;
+    var width = p.widthRatio * t.r;
+    var off = p.offsetRatio * t.r;
+    var cx = t.x + Math.cos(t.angle) * off;
+    var cy = t.y + Math.sin(t.angle) * off;
+    var ang = t.angle + p.angle;
+    var c = Math.cos(ang), s = Math.sin(ang), half = size / 2;
+    var hw0 = width / 2 * TRAPEZOID_RATIO, hw1 = width / 2;   // -half 쪽이 좁다
+    ctx.beginPath();
+    ctx.moveTo(cx - c * half - s * -hw0, cy - s * half + c * -hw0);
+    ctx.lineTo(cx + c * half - s * -hw1, cy + s * half + c * -hw1);
+    ctx.lineTo(cx + c * half - s * hw1, cy + s * half + c * hw1);
+    ctx.lineTo(cx - c * half - s * hw0, cy - s * half + c * hw0);
+    ctx.closePath();
+    this.fillStroke(ctx, COLOR.Barrel, width * 0.18, alpha);
+  },
+
+  /**
+   * BarrelAddons.ts :: TrapLauncher - 포신 끝에 붙는 사다리꼴.
+   * size = 포신폭 * 20/42, 중심은 포신 끝 바로 바깥.
+   * (바깥쪽이 넓다는 것은 diep 클라이언트 쪽 표현이라 저장소에는 없다)
+   */
+  trapLauncher: function (ctx, owner, bd, scaleFactor, ownerAngle, alpha) {
+    var bw = bd.w * scaleFactor;
+    var bsize = bd.s * scaleFactor;
+    var len = bw * (20 / 42);
+    var off = bd.o * scaleFactor;
+    var ang = ownerAngle + bd.a;
+    var c = Math.cos(ang), s = Math.sin(ang);
+    var x0 = bsize + (bd.ds || 0) * scaleFactor, x1 = x0 + len;
+    var hw0 = bw / 2, hw1 = bw / 2 / TRAPEZOID_RATIO;
+    ctx.beginPath();
+    ctx.moveTo(owner.x + c * x0 - s * (off - hw0), owner.y + s * x0 + c * (off - hw0));
+    ctx.lineTo(owner.x + c * x1 - s * (off - hw1), owner.y + s * x1 + c * (off - hw1));
+    ctx.lineTo(owner.x + c * x1 - s * (off + hw1), owner.y + s * x1 + c * (off + hw1));
+    ctx.lineTo(owner.x + c * x0 - s * (off + hw0), owner.y + s * x0 + c * (off + hw0));
+    ctx.closePath();
+    this.fillStroke(ctx, COLOR.Barrel, bw * 0.18, alpha);
+  },
+
+  /* ------------------------------------------------------------ 탱크 */
+  tank: function (ctx, t) {
+    var a = t.opacity;
+    if (t.dying) a *= 1 - t.dying;
+    if (a <= 0.02) return;
+    if (t.isPlayer) a = Math.max(a, 0.25);           // 자기 자신은 완전히 안 보이면 곤란
+    var sf = t.scaleFactor;
+    var r = t.r * (t.dying ? 1 + t.dying * 0.25 : 1);
+
+    /* 1. 가드 (스매셔 / 스파이크 / 랜드마인) - 본체 뒤 */
+    if (t.guards) {
+      for (var i = 0; i < t.guards.length; i++) {
+        var g = t.guards[i];
+        this.poly(ctx, t.x, t.y, r * g.ratio, g.sides, g.angle);
+        this.fillStroke(ctx, COLOR.Border, r * 0.13, a);
+      }
+    }
+
+    /* 2. 포신 */
+    var defs = t.def.b;
+    for (i = 0; i < defs.length; i++) {
+      this.barrel(ctx, t, defs[i], sf, t.angle, a);
+      if (defs[i].ad === 'trapLauncher') this.trapLauncher(ctx, t, defs[i], sf, t.angle, a);
+    }
+
+    /* 3. 런처 / 프로나운스드 판 */
+    if (t.plate) this.plate(ctx, t, t.plate, a);
+
+    /* 4. 본체 */
+    var col = t.hurt > 0.05 ? mixWhite(t.color, t.hurt * 0.5) : t.color;
+    this.poly(ctx, t.x, t.y, r, t.def.sides, t.angle);
+    this.fillStroke(ctx, col, t.def.bw * sf * BORDER_SCALE, a);
+
+    /* 5. 오토터렛 - 본체 위 (StyleFlags.showsAboveParent)
+          AutoTurret.ts : size = baseSize * 탱크 scaleFactor, 색은 Color.Barrel */
+    if (t.turrets) {
+      for (i = 0; i < t.turrets.length; i++) {
+        var tu = t.turrets[i];
+        var host = { x: t.x + tu.px, y: t.y + tu.py };
+        this.barrel(ctx, host, tu.def, sf, tu.angle, a);
+        var br = AUTO_TURRET_BASE_SIZE * sf;
+        this.poly(ctx, host.x, host.y, br, 1, 0);
+        this.fillStroke(ctx, COLOR.Barrel, br * 0.34, a);
+      }
+    }
+  },
+
+  /** 미리보기용 - 탱크 전체가 셀 안에 꽉 차게 들어가도록 경계상자를 잰다 */
+  bounds: function (def) {
+    var minx = -BASE_SIZE, maxx = BASE_SIZE, miny = -BASE_SIZE, maxy = BASE_SIZE;
+    var add = function (x, y) {
+      if (x < minx) minx = x; if (x > maxx) maxx = x;
+      if (y < miny) miny = y; if (y > maxy) maxy = y;
+    };
+    var i, j, ad, g;
+    for (i = 0; i < def.b.length; i++) {
+      var bd = def.b[i];
+      var c = Math.cos(bd.a), s = Math.sin(bd.a);
+      var ext = (bd.ad === 'trapLauncher') ? bd.w * (20 / 42) : 0;
+      var x0 = (bd.ds || 0), x1 = x0 + bd.s + ext;
+      var hw = bd.w / 2 / (ext ? TRAPEZOID_RATIO : 1), off = bd.o;
+      for (j = 0; j < 4; j++) {
+        var lx = (j < 2) ? x0 : x1, ly = off + ((j % 2) ? hw : -hw);
+        add(c * lx - s * ly, s * lx + c * ly);
+      }
+    }
+    var names = [def.pre, def.post];
+    for (i = 0; i < 2; i++) {
+      ad = ADDONS[names[i]];
+      if (!ad) continue;
+      if (ad.guards) for (j = 0; j < ad.guards.length; j++) {
+        g = BASE_SIZE * ad.guards[j][1];
+        add(-g, -g); add(g, g);
+      }
+      if (ad.turretsRing) { g = BASE_SIZE * (AUTO_TURRET_ROT_OFFSET + 0.5) + 55; add(-g, -g); add(g, g); }
+      else if (ad.turrets) { add(-55, -55); add(55, 55); }
+      if (ad.plate) {
+        var pe = (ad.plate.offsetRatio + ad.plate.sizeRatio / 2) * BASE_SIZE;
+        var pw = ad.plate.widthRatio * BASE_SIZE / 2;
+        var pc = Math.cos(ad.plate.angle), ps = Math.sin(ad.plate.angle);
+        add(pc * pe - ps * pw, ps * pe + pc * pw);
+        add(pc * pe + ps * pw, ps * pe - pc * pw);
+      }
+    }
+    return { minx: minx, maxx: maxx, miny: miny, maxy: maxy };
+  },
+
+  /* ---------------------------------------------------------- 파티클 */
+  particles: function (ctx, W) {
+    var fx = W.fx;
+    if (!fx.length) return;
+    for (var i = 0; i < fx.length; i++) {
+      var f = fx[i];
+      if (f.x < this.vx0 || f.x > this.vx1 || f.y < this.vy0 || f.y > this.vy1) continue;
+      var k = 1 - f.t / f.life;
+      ctx.globalAlpha = k * 0.85;
+      ctx.fillStyle = f.c;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r * k, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  },
+
+  /* ------------------------------------------- 이름 / 체력바 (화면 좌표) */
+  overlays: function (ctx, screen, cam, W) {
+    var s = cam.scale;
+    var cx = screen.w / 2 - cam.x * s, cy = screen.h / 2 - cam.y * s;
+    ctx.textAlign = 'center';
+    ctx.lineJoin = 'round';
+
+    var i, n, e;
+    /* 도형 체력바 */
+    for (i = 0, n = W.shapes.length; i < n; i++) {
+      e = W.shapes[i];
+      if (!this.vis(e) || e.dying || e.health >= e.maxHealth) continue;
+      this.bar(ctx, cx + e.x * s, cy + (e.y + e.r + 22) * s, e.r * 2 * s, e.health / e.maxHealth);
+    }
+    /* 드론/트랩 체력바 */
+    for (i = 0, n = W.projs.length; i < n; i++) {
+      e = W.projs[i];
+      if (e.sub === P_BULLET || !this.vis(e) || e.dying || e.health >= e.maxHealth) continue;
+      this.bar(ctx, cx + e.x * s, cy + (e.y + e.r + 20) * s, e.r * 2 * s, e.health / e.maxHealth);
+    }
+    /* 탱크 */
+    for (i = 0, n = W.tanks.length; i < n; i++) {
+      e = W.tanks[i];
+      if (!e.alive || !this.vis(e) || e.dying) continue;
+      var alpha = e.isPlayer ? 1 : e.opacity;
+      if (alpha <= 0.05) continue;
+      var px = cx + e.x * s, py = cy + e.y * s, rr = e.r * s;
+      if (e.health < e.maxHealth) this.bar(ctx, px, py + rr + 24, rr * 2.1, e.health / e.maxHealth);
+
+      var fs = Math.max(11, Math.min(30, 26 * s));
+      ctx.globalAlpha = alpha;
+      ctx.font = '700 ' + fs.toFixed(0) + 'px "Ubuntu", -apple-system, sans-serif';
+      ctx.lineWidth = Math.max(2, fs * 0.22);
+      ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillStyle = '#fff';
+      var ny = py - rr - fs * 0.55;
+      ctx.strokeText(e.name, px, ny);
+      ctx.fillText(e.name, px, ny);
+      if (!e.isPlayer) {
+        var f2 = fs * 0.68;
+        ctx.font = '700 ' + f2.toFixed(0) + 'px "Ubuntu", -apple-system, sans-serif';
+        ctx.lineWidth = Math.max(1.5, f2 * 0.22);
+        var lbl = e.scoreVal >= 1000 ? (e.scoreVal / 1000).toFixed(1) + 'k' : (e.scoreVal | 0);
+        ctx.strokeText(lbl, px, ny - fs * 0.72);
+        ctx.fillText(lbl, px, ny - fs * 0.72);
+      }
+      ctx.globalAlpha = 1;
+    }
+  },
+
+  bar: function (ctx, x, y, w, ratio) {
+    if (w < 12) return;
+    var h = Math.max(4, Math.min(9, w * 0.09));
+    ctx.fillStyle = COLOR.Border;
+    roundRect(ctx, x - w / 2 - h * 0.3, y - h / 2 - h * 0.3, w + h * 0.6, h + h * 0.6, (h + h * 0.6) / 2);
+    ctx.fill();
+    ctx.fillStyle = '#85E37D';
+    roundRect(ctx, x - w / 2, y - h / 2, Math.max(h, w * clamp(ratio, 0, 1)), h, h / 2);
+    ctx.fill();
+  },
+
+  /* ---------------------------------------------------------- 미니맵 */
+  minimap: function (mctx, W, size) {
+    mctx.clearRect(0, 0, size, size);
+    mctx.fillStyle = 'rgba(205,205,205,0.85)';
+    mctx.fillRect(0, 0, size, size);
+    var h = W.half, k = size / (h * 2);
+    var i, n, e;
+    for (i = 0, n = W.tanks.length; i < n; i++) {
+      e = W.tanks[i];
+      if (!e.alive || e.dying) continue;
+      var x = (e.x + h) * k, y = (e.y + h) * k;
+      mctx.fillStyle = e.isPlayer ? COLOR.Tank : e.color;
+      var rr = e.isPlayer ? 3.4 : 2.4;
+      mctx.beginPath(); mctx.arc(x, y, rr, 0, TAU); mctx.fill();
+    }
+  },
+
+  /* --------------------------------------------- 진화 버튼용 탱크 그림 */
+  preview: function (ctx, def, w, h, color) {
+    ctx.clearRect(0, 0, w, h);
+    var b = this.bounds(def);
+    var pad = 10;
+    var sf = Math.min((w - pad * 2) / (b.maxx - b.minx), (h - pad * 2) / (b.maxy - b.miny));
+    var cxw = (b.minx + b.maxx) / 2, cyw = (b.miny + b.maxy) / 2;
+    var save = { x: w / 2 - cxw * sf, y: h / 2 - cyw * sf, angle: 0, r: BASE_SIZE * sf,
+                 scaleFactor: sf, def: def, color: color, opacity: 1, hurt: 0,
+                 guards: null, turrets: null, plate: null, dying: 0 };
+    var i, a = ADDONS[def.pre], b = ADDONS[def.post];
+    [a, b].forEach(function (ad) {
+      if (!ad) return;
+      if (ad.guards) {
+        save.guards = save.guards || [];
+        for (i = 0; i < ad.guards.length; i++) {
+          save.guards.push({ sides: ad.guards[i][0], ratio: ad.guards[i][1], angle: ad.guards[i][2], rate: 0 });
+        }
+      }
+      if (ad.turrets || ad.turretsRing) {
+        var cnt = ad.turrets || ad.turretsRing;
+        save.turrets = save.turrets || [];
+        for (i = 0; i < cnt; i++) {
+          var base = ad.turretsRing ? TAU * (i / cnt) : 0;
+          var rad = ad.turretsRing ? save.r * AUTO_TURRET_ROT_OFFSET : 0;
+          save.turrets.push({ def: ad.turretsRing ? AUTO_TURRET_MINI : AUTO_TURRET,
+                              angle: base, px: Math.cos(base) * rad, py: Math.sin(base) * rad });
+        }
+      }
+      if (ad.plate) save.plate = ad.plate;
+    });
+    this.tank(ctx, save);
+  }
+};
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+var _mixCache = Object.create(null);
+function mixWhite(hex, t) {
+  var q = (t * 8) | 0;
+  var key = hex + q;
+  var c = _mixCache[key];
+  if (c !== undefined) return c;
+  var n = parseInt(hex.slice(1), 16), k = q / 8;
+  var r = ((n >> 16) & 255), g = ((n >> 8) & 255), b = (n & 255);
+  r = (r + (255 - r) * k) | 0; g = (g + (255 - g) * k) | 0; b = (b + (255 - b) * k) | 0;
+  c = '#' + (1 << 24 | r << 16 | g << 8 | b).toString(16).slice(1);
+  _mixCache[key] = c;
+  return c;
+}
+</script>
