@@ -346,6 +346,27 @@ function wireSettings() {
     });
   };
 
+  var EXPOSE_LABEL = '로컬 주소 공개 (같은 와이파이인데 안 붙을 때)';
+  $('exposeBtn').onclick = function () {
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '권한 요청 중…';
+    Rtc.exposeLocalIp(function (ok, why) {
+      btn.disabled = false;
+      if (ok) {
+        btn.textContent = '로컬 주소 공개됨 · 다시 연결하는 중';
+        toast('로컬 주소를 공개했습니다 · 상대 기기에서도 눌러주세요');
+      } else {
+        btn.textContent = EXPOSE_LABEL;
+        toast('실패: ' + why);
+      }
+    });
+  };
+  /* 지난 번에 허용해 뒀으면 다시 물어볼 필요가 없다 */
+  Rtc.checkLocalIp(function (ok) {
+    if (ok) $('exposeBtn').textContent = '로컬 주소 공개됨 (지난 번 허용)';
+  });
+
   $('copyDiagBtn').onclick = function () {
     var text = $('diagOut').textContent;
     var done = function () { toast('복사했습니다'); };

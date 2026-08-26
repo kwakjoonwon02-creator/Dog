@@ -171,6 +171,14 @@
         </p>
 
         <button id="netTestBtn" class="ghost" type="button">네트워크 점검 (상대 없이도 됨)</button>
+        <button id="exposeBtn" class="ghost" type="button">로컬 주소 공개 (같은 와이파이인데 안 붙을 때)</button>
+        <p class="note">
+          브라우저는 사생활 보호로 로컬 주소를 <b>.local</b> 이라는 가짜 이름으로 감춥니다.
+          공유기가 그 이름을 못 풀어주면 같은 와이파이여도 서로를 못 찾습니다.
+          <b>마이크 권한</b>이 있으면 브라우저가 진짜 주소를 내보내므로, 권한만 한 번 받고
+          마이크는 <b>즉시 끕니다</b>. 소리를 읽거나 보내거나 저장하지 않습니다.
+          <b>두 기기 모두에서</b> 눌러야 효과가 있습니다.
+        </p>
         <button id="diagBtn" class="ghost" type="button">연결 진단</button>
         <pre id="diagOut" class="diag hidden"></pre>
         <button id="copyDiagBtn" class="ghost hidden" type="button">진단 결과 복사</button>

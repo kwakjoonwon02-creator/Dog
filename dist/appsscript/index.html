@@ -4,7 +4,7 @@
 <script>
   window.BOOT_SCORES = <?!= bootScores ?>;
   window.EXEC_URL = "<?!= execUrl ?>";
-  window.BUILD_VER = "0d7cd88";
+  window.BUILD_VER = "4827d47";
 </script>
 <style>/* diep.io 배치를 그대로 따른 HUD
    좌상단 진화트리 / 우상단 순위표 / 좌하단 스탯 / 하단중앙 점수·레벨 / 우하단 미니맵 */
@@ -366,6 +366,14 @@ html, body {
         </p>
 
         <button id="netTestBtn" class="ghost" type="button">네트워크 점검 (상대 없이도 됨)</button>
+        <button id="exposeBtn" class="ghost" type="button">로컬 주소 공개 (같은 와이파이인데 안 붙을 때)</button>
+        <p class="note">
+          브라우저는 사생활 보호로 로컬 주소를 <b>.local</b> 이라는 가짜 이름으로 감춥니다.
+          공유기가 그 이름을 못 풀어주면 같은 와이파이여도 서로를 못 찾습니다.
+          <b>마이크 권한</b>이 있으면 브라우저가 진짜 주소를 내보내므로, 권한만 한 번 받고
+          마이크는 <b>즉시 끕니다</b>. 소리를 읽거나 보내거나 저장하지 않습니다.
+          <b>두 기기 모두에서</b> 눌러야 효과가 있습니다.
+        </p>
         <button id="diagBtn" class="ghost" type="button">연결 진단</button>
         <pre id="diagOut" class="diag hidden"></pre>
         <button id="copyDiagBtn" class="ghost hidden" type="button">진단 결과 복사</button>
@@ -932,6 +940,7 @@ var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 낡은 값으�
 var HOST_GONE_MS = 1500;   // 호스트가 이만큼 조용하면 사라진 것으로 본다 (25Hz 로 보내오므로)
 var GUEST_GONE_MS = 4000;  // 손님이 이만큼 조용하면 나간 것으로 본다
 var RTC_TIMEOUT = 15000;   // 연결 시도 제한. 세대가 있어 재시도가 안전하므로 짧게 잡는다
+var RTC_PERM_TIMEOUT = 20000;  // 마이크 물음창 응답 대기 제한 (답이 없어도 버튼이 풀리게)
 
 /** "candidate:... typ host" 에서 종류만 뽑는다 */
 function candType(str) {
@@ -1256,6 +1265,65 @@ var Rtc = {
     return !!(l && l.open && performance.now() - l.lastMsg < RTC_STALE_MS);
   },
 
+  localIpAllowed: false,
+
+  /**
+   * 브라우저는 사생활 보호를 위해 로컬 IP 를 <임의값>.local 이름으로 감춘다.
+   * 그 이름은 멀티캐스트 DNS 로 푸는데, 학교/회사 공유기는 멀티캐스트를 막는 일이 많아
+   * 같은 와이파이여도 서로를 못 찾는다.
+   *
+   * 페이지에 마이크/카메라 권한이 있으면 브라우저가 진짜 로컬 주소를 그대로 내보낸다.
+   * 그래서 권한만 한 번 받고 트랙은 즉시 끈다. 소리는 읽지도, 보내지도, 저장하지도 않는다.
+   */
+  exposeLocalIp: function (cb) {
+    var self = this;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      cb(false, '이 브라우저는 지원하지 않습니다');
+      return;
+    }
+    /* 물음창을 그냥 닫아버리면 브라우저가 성공도 실패도 안 알려주는 경우가 있다.
+       그대로 두면 버튼이 영원히 "요청 중" 으로 멈추므로 직접 시간을 잰다. */
+    var done = false;
+    var settle = function (ok, why) {
+      if (done) return;
+      done = true;
+      cb(ok, why);
+    };
+    setTimeout(function () { settle(false, '물음창에 답이 없습니다'); }, RTC_PERM_TIMEOUT);
+
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });   // 즉시 끈다 - 쓰지 않는다
+      self.grantedLocalIp();                  // 늦게 허용했어도 주소는 풀렸으니 적용한다
+      settle(true);
+    }, function (e) {
+      settle(false, e && e.name === 'NotAllowedError' ? '권한을 거부했습니다' : (e && e.name) || '실패');
+    }).catch(function () { settle(false, '실패'); });
+  },
+
+  /** 권한을 이미 받아둔 상태 (지난 번 허용 포함) */
+  grantedLocalIp: function () {
+    this.localIpAllowed = true;
+    /* 잘 되고 있는 연결은 건드리지 않는다.
+       감춰진 주소로 헤매던 것만 버리면, 제안측이 다음 세대로 진짜 주소를 들고 다시 건다. */
+    for (var k in this.links) if (!this.links[k].open) this.drop(k, false);
+  },
+
+  /**
+   * 지난 번에 허용해 둔 게 있으면 브라우저가 이미 진짜 주소를 내보내고 있다.
+   * 그 경우 굳이 다시 물어보지 않는다. (권한 API 가 없는 브라우저면 조용히 넘어간다)
+   */
+  checkLocalIp: function (cb) {
+    var self = this;
+    if (!navigator.permissions || !navigator.permissions.query) { cb(false); return; }
+    var q;
+    try { q = navigator.permissions.query({ name: 'microphone' }); }
+    catch (e) { cb(false); return; }
+    q.then(function (st) {
+      if (st && st.state === 'granted') { self.localIpAllowed = true; cb(true); }
+      else cb(false);
+    }, function () { cb(false); });
+  },
+
   /**
    * 상대 없이 혼자 하는 네트워크 점검.
    * 임시 연결을 하나 만들어 어떤 주소 후보가 나오는지만 본다.
@@ -1288,6 +1356,11 @@ var Rtc = {
       } else if (found.relay) {
         L.push('중계까지 됩니다. 다른 망에 있는 사람과도 붙을 수 있습니다.');
       } else if (found.srflx) {
+        if (/\.local/.test(found.host)) {
+          L.push('브라우저가 로컬 주소를 .local 이름으로 감췄습니다.');
+          L.push('같은 와이파이인데 안 붙는다면 [로컬 주소 공개] 를 두 기기 모두에서 눌러 보세요.');
+          L.push('');
+        }
         L.push('공인 주소는 얻었지만 중계가 안 됩니다.');
         L.push('같은 망이면 대개 붙고, 다른 망이면 공유기에 따라 실패할 수 있습니다.');
         L.push('설정에서 직접 띄운 TURN 주소를 넣으면 확실해집니다 (deploy/turn.md).');
@@ -1296,6 +1369,7 @@ var Rtc = {
         if (/\.local/.test(found.host)) {
           L.push('게다가 브라우저가 로컬 주소를 .local 이름으로 감췄습니다.');
           L.push('공유기가 멀티캐스트를 막으면 이 이름이 안 풀려서 같은 망이어도 실패합니다.');
+          L.push('-> 아래 [로컬 주소 공개] 버튼을 두 기기 모두에서 눌러 보세요.');
         }
       }
       cb(L.join('\n'));
@@ -1362,6 +1436,7 @@ var Rtc = {
     L.push('지원        : ' + (this.supported ? '예' : '아니오'));
     L.push('연결        : ' + this.open + '명 성립 / ' + this.trying + '명 시도 중 / ' +
            this.failed + '회 실패');
+    L.push('로컬 주소   : ' + (this.localIpAllowed ? '공개함' : '브라우저가 감추는 중'));
     L.push('');
     var any = false;
     for (var id in this.links) {
@@ -1425,6 +1500,7 @@ var Rtc = {
             L.push('· 브라우저가 로컬 주소를 .local 이름으로 감추고 있습니다.');
             L.push('  학교/회사 와이파이는 멀티캐스트를 막는 경우가 많아 이 이름이');
             L.push('  서로 풀리지 않습니다. 이러면 같은 망이어도 직통이 안 됩니다.');
+            L.push('  -> 설정의 [로컬 주소 공개] 를 두 기기 모두에서 누르면 풀립니다.');
           }
           L.push('· 공유기의 단말 격리(AP isolation / 클라이언트 격리)가 켜져 있어도 막힙니다.');
           L.push('  -> 개인 핫스팟으로 둘 다 옮기면 대개 붙습니다.');
@@ -4863,6 +4939,27 @@ function wireSettings() {
       box.textContent = text + '\n\n버전 ' + (window.BUILD_VER || '?');
     });
   };
+
+  var EXPOSE_LABEL = '로컬 주소 공개 (같은 와이파이인데 안 붙을 때)';
+  $('exposeBtn').onclick = function () {
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '권한 요청 중…';
+    Rtc.exposeLocalIp(function (ok, why) {
+      btn.disabled = false;
+      if (ok) {
+        btn.textContent = '로컬 주소 공개됨 · 다시 연결하는 중';
+        toast('로컬 주소를 공개했습니다 · 상대 기기에서도 눌러주세요');
+      } else {
+        btn.textContent = EXPOSE_LABEL;
+        toast('실패: ' + why);
+      }
+    });
+  };
+  /* 지난 번에 허용해 뒀으면 다시 물어볼 필요가 없다 */
+  Rtc.checkLocalIp(function (ok) {
+    if (ok) $('exposeBtn').textContent = '로컬 주소 공개됨 (지난 번 허용)';
+  });
 
   $('copyDiagBtn').onclick = function () {
     var text = $('diagOut').textContent;

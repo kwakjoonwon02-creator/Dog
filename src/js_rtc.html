@@ -52,6 +52,7 @@ var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 낡은 값으�
 var HOST_GONE_MS = 1500;   // 호스트가 이만큼 조용하면 사라진 것으로 본다 (25Hz 로 보내오므로)
 var GUEST_GONE_MS = 4000;  // 손님이 이만큼 조용하면 나간 것으로 본다
 var RTC_TIMEOUT = 15000;   // 연결 시도 제한. 세대가 있어 재시도가 안전하므로 짧게 잡는다
+var RTC_PERM_TIMEOUT = 20000;  // 마이크 물음창 응답 대기 제한 (답이 없어도 버튼이 풀리게)
 
 /** "candidate:... typ host" 에서 종류만 뽑는다 */
 function candType(str) {
@@ -376,6 +377,65 @@ var Rtc = {
     return !!(l && l.open && performance.now() - l.lastMsg < RTC_STALE_MS);
   },
 
+  localIpAllowed: false,
+
+  /**
+   * 브라우저는 사생활 보호를 위해 로컬 IP 를 <임의값>.local 이름으로 감춘다.
+   * 그 이름은 멀티캐스트 DNS 로 푸는데, 학교/회사 공유기는 멀티캐스트를 막는 일이 많아
+   * 같은 와이파이여도 서로를 못 찾는다.
+   *
+   * 페이지에 마이크/카메라 권한이 있으면 브라우저가 진짜 로컬 주소를 그대로 내보낸다.
+   * 그래서 권한만 한 번 받고 트랙은 즉시 끈다. 소리는 읽지도, 보내지도, 저장하지도 않는다.
+   */
+  exposeLocalIp: function (cb) {
+    var self = this;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      cb(false, '이 브라우저는 지원하지 않습니다');
+      return;
+    }
+    /* 물음창을 그냥 닫아버리면 브라우저가 성공도 실패도 안 알려주는 경우가 있다.
+       그대로 두면 버튼이 영원히 "요청 중" 으로 멈추므로 직접 시간을 잰다. */
+    var done = false;
+    var settle = function (ok, why) {
+      if (done) return;
+      done = true;
+      cb(ok, why);
+    };
+    setTimeout(function () { settle(false, '물음창에 답이 없습니다'); }, RTC_PERM_TIMEOUT);
+
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });   // 즉시 끈다 - 쓰지 않는다
+      self.grantedLocalIp();                  // 늦게 허용했어도 주소는 풀렸으니 적용한다
+      settle(true);
+    }, function (e) {
+      settle(false, e && e.name === 'NotAllowedError' ? '권한을 거부했습니다' : (e && e.name) || '실패');
+    }).catch(function () { settle(false, '실패'); });
+  },
+
+  /** 권한을 이미 받아둔 상태 (지난 번 허용 포함) */
+  grantedLocalIp: function () {
+    this.localIpAllowed = true;
+    /* 잘 되고 있는 연결은 건드리지 않는다.
+       감춰진 주소로 헤매던 것만 버리면, 제안측이 다음 세대로 진짜 주소를 들고 다시 건다. */
+    for (var k in this.links) if (!this.links[k].open) this.drop(k, false);
+  },
+
+  /**
+   * 지난 번에 허용해 둔 게 있으면 브라우저가 이미 진짜 주소를 내보내고 있다.
+   * 그 경우 굳이 다시 물어보지 않는다. (권한 API 가 없는 브라우저면 조용히 넘어간다)
+   */
+  checkLocalIp: function (cb) {
+    var self = this;
+    if (!navigator.permissions || !navigator.permissions.query) { cb(false); return; }
+    var q;
+    try { q = navigator.permissions.query({ name: 'microphone' }); }
+    catch (e) { cb(false); return; }
+    q.then(function (st) {
+      if (st && st.state === 'granted') { self.localIpAllowed = true; cb(true); }
+      else cb(false);
+    }, function () { cb(false); });
+  },
+
   /**
    * 상대 없이 혼자 하는 네트워크 점검.
    * 임시 연결을 하나 만들어 어떤 주소 후보가 나오는지만 본다.
@@ -408,6 +468,11 @@ var Rtc = {
       } else if (found.relay) {
         L.push('중계까지 됩니다. 다른 망에 있는 사람과도 붙을 수 있습니다.');
       } else if (found.srflx) {
+        if (/\.local/.test(found.host)) {
+          L.push('브라우저가 로컬 주소를 .local 이름으로 감췄습니다.');
+          L.push('같은 와이파이인데 안 붙는다면 [로컬 주소 공개] 를 두 기기 모두에서 눌러 보세요.');
+          L.push('');
+        }
         L.push('공인 주소는 얻었지만 중계가 안 됩니다.');
         L.push('같은 망이면 대개 붙고, 다른 망이면 공유기에 따라 실패할 수 있습니다.');
         L.push('설정에서 직접 띄운 TURN 주소를 넣으면 확실해집니다 (deploy/turn.md).');
@@ -416,6 +481,7 @@ var Rtc = {
         if (/\.local/.test(found.host)) {
           L.push('게다가 브라우저가 로컬 주소를 .local 이름으로 감췄습니다.');
           L.push('공유기가 멀티캐스트를 막으면 이 이름이 안 풀려서 같은 망이어도 실패합니다.');
+          L.push('-> 아래 [로컬 주소 공개] 버튼을 두 기기 모두에서 눌러 보세요.');
         }
       }
       cb(L.join('\n'));
@@ -482,6 +548,7 @@ var Rtc = {
     L.push('지원        : ' + (this.supported ? '예' : '아니오'));
     L.push('연결        : ' + this.open + '명 성립 / ' + this.trying + '명 시도 중 / ' +
            this.failed + '회 실패');
+    L.push('로컬 주소   : ' + (this.localIpAllowed ? '공개함' : '브라우저가 감추는 중'));
     L.push('');
     var any = false;
     for (var id in this.links) {
@@ -545,6 +612,7 @@ var Rtc = {
             L.push('· 브라우저가 로컬 주소를 .local 이름으로 감추고 있습니다.');
             L.push('  학교/회사 와이파이는 멀티캐스트를 막는 경우가 많아 이 이름이');
             L.push('  서로 풀리지 않습니다. 이러면 같은 망이어도 직통이 안 됩니다.');
+            L.push('  -> 설정의 [로컬 주소 공개] 를 두 기기 모두에서 누르면 풀립니다.');
           }
           L.push('· 공유기의 단말 격리(AP isolation / 클라이언트 격리)가 켜져 있어도 막힙니다.');
           L.push('  -> 개인 핫스팟으로 둘 다 옮기면 대개 붙습니다.');
