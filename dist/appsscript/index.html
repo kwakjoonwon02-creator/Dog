@@ -879,6 +879,36 @@ function candType(str) {
   var m = /(^| )typ +(\w+)/.exec(str || '');
   return m ? m[2] : '?';
 }
+/** 후보의 주소 부분 (candidate:<foundation> <comp> <proto> <pri> <ADDR> <PORT> ...) */
+function candAddr(str) {
+  var p = String(str || '').split(' ');
+  return p.length > 5 ? p[4] : '';
+}
+/** 브라우저가 로컬 IP 를 감추려고 넣는 mDNS 이름인가 */
+function isMdns(str) { return /\.local(\s|$)/.test(candAddr(str)); }
+
+/** 실제로 어떤 경로가 선택됐는지 읽는다 (원인 판정용) */
+function pollPair(link) {
+  if (!link.pc.getStats) return;
+  try {
+    link.pc.getStats(null).then(function (stats) {
+      var pairs = {}, cands = {};
+      stats.forEach(function (r) {
+        if (r.type === 'candidate-pair') pairs[r.id] = r;
+        else if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands[r.id] = r;
+      });
+      var best = null;
+      for (var k in pairs) {
+        var pr = pairs[k];
+        if (pr.state === 'succeeded' || pr.nominated) { best = pr; break; }
+      }
+      if (best) {
+        var a = cands[best.localCandidateId], b = cands[best.remoteCandidateId];
+        link.pair = (a ? a.candidateType : '?') + ' <-> ' + (b ? b.candidateType : '?');
+      }
+    }).catch(function () {});
+  } catch (e) {}
+}
 
 var Rtc = {
   enabled: true,
@@ -916,7 +946,8 @@ var Rtc = {
       remoteSet: false, pendingCand: [], bytes: 0,
       appliedSdp: '', seenCand: Object.create(null),
       myCandTypes: Object.create(null), theirCandTypes: Object.create(null),
-      sentCands: 0, gotCands: 0, note: ''
+      sentCands: 0, gotCands: 0, note: '', ice: '',
+      myMdns: false, theirMdns: false, mySrflx: '', theirSrflx: '', pair: ''
     };
     this.links[peerId] = link;
     this.trying++;
@@ -924,7 +955,10 @@ var Rtc = {
     pc.onicecandidate = function (e) {
       if (!e.candidate) return;
       var c = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
-      link.myCandTypes[candType(c.candidate)] = 1;
+      var ct = candType(c.candidate);
+      link.myCandTypes[ct] = 1;
+      if (ct === 'host' && isMdns(c.candidate)) link.myMdns = true;
+      if (ct === 'srflx' && !link.mySrflx) link.mySrflx = candAddr(c.candidate);
       link.sentCands++;
       self.putCand(peerId, c);
     };
@@ -1040,7 +1074,10 @@ var Rtc = {
         if (link.seenCand[c.candidate]) continue;
         link.seenCand[c.candidate] = 1;
         link.gotCands++;
-        link.theirCandTypes[candType(c.candidate)] = 1;
+        var tct = candType(c.candidate);
+        link.theirCandTypes[tct] = 1;
+        if (tct === 'host' && isMdns(c.candidate)) link.theirMdns = true;
+        if (tct === 'srflx' && !link.theirSrflx) link.theirSrflx = candAddr(c.candidate);
         if (!link.remoteSet) { link.pendingCand.push(c); continue; }
         try { link.pc.addIceCandidate(c); } catch (e) {}
       }
@@ -1089,6 +1126,10 @@ var Rtc = {
       var l = this.links[k];
       if (!l.open && now - l.startedAt > RTC_TIMEOUT) { this.drop(k, true); continue; }
       if (l.open && now - l.lastMsg > RTC_STALE_MS * 6) { this.drop(k, true); continue; }
+      if (!l.open && now - (l.statAt || 0) > 1500) {
+        l.statAt = now;
+        pollPair(l);
+      }
       if (l.open && now - l.lastPing > 1000) {
         l.lastPing = now;
         try { l.dc.send('{"p":' + (now | 0) + '}'); } catch (e) {}
@@ -1153,6 +1194,13 @@ var Rtc = {
       L.push('  상대 후보   : ' + (Object.keys(l.theirCandTypes).join(', ') || '아직 없음') +
              ' (' + l.gotCands + '개)');
       L.push('  상대 설명   : ' + (l.appliedSdp ? '받음' : '아직 못 받음'));
+      L.push('  ICE 상태    : ' + (l.ice || '-') + (l.pair ? '  경로 ' + l.pair : ''));
+      L.push('  주소 감춤   : 나 ' + (l.myMdns ? 'mDNS(.local)' : '실주소') +
+             ' / 상대 ' + (l.theirMdns ? 'mDNS(.local)' : '실주소'));
+      if (l.mySrflx || l.theirSrflx) {
+        L.push('  공인 주소   : 나 ' + (l.mySrflx || '-') + ' / 상대 ' + (l.theirSrflx || '-') +
+               (l.mySrflx && l.mySrflx === l.theirSrflx ? '  (같은 공인 IP = 같은 망)' : ''));
+      }
       L.push('  경과        : ' + Math.round((performance.now() - l.startedAt) / 100) / 10 + '초');
       L.push('');
     }
@@ -1172,8 +1220,40 @@ var Rtc = {
       if (!haveDesc) L.push('상대의 연결 설명이 안 옵니다. Apps Script 중계가 느리거나 막혔습니다.');
       else if (!haveMine) L.push('내 주소 후보가 안 만들어집니다. STUN(stun.l.google.com) 이 막혔을 수 있습니다.');
       else if (!haveTheirs) L.push('상대 주소 후보가 안 옵니다. 상대 쪽에서 막혔을 가능성이 큽니다.');
-      else L.push('후보는 서로 받았는데 연결이 안 됩니다. 공유기 단말 격리(AP isolation) 이거나');
-      if (haveMine && haveTheirs) L.push('서로 다른 망이라 UDP 직통이 차단된 경우입니다.');
+      else {
+        /* 후보는 오갔는데 연결이 안 되는 경우 - 원인을 좁힌다 */
+        var mdns = false, sameLan = false, diffLan = false, gotSrflx = false;
+        for (var k2 in this.links) {
+          var L2 = this.links[k2];
+          if (L2.myMdns || L2.theirMdns) mdns = true;
+          if (L2.mySrflx) gotSrflx = true;
+          if (L2.mySrflx && L2.mySrflx === L2.theirSrflx) sameLan = true;
+          else if (L2.mySrflx && L2.theirSrflx) diffLan = true;
+        }
+        L.push('후보는 서로 받았는데 ICE 연결 확인이 실패했습니다.');
+        if (sameLan || (!gotSrflx && mdns)) {
+          L.push('');
+          L.push('[같은 망으로 보입니다]');
+          if (mdns) {
+            L.push('· 브라우저가 로컬 주소를 .local 이름으로 감추고 있습니다.');
+            L.push('  학교/회사 와이파이는 멀티캐스트를 막는 경우가 많아 이 이름이');
+            L.push('  서로 풀리지 않습니다. 이러면 같은 망이어도 직통이 안 됩니다.');
+          }
+          L.push('· 공유기의 단말 격리(AP isolation / 클라이언트 격리)가 켜져 있어도 막힙니다.');
+          L.push('  -> 개인 핫스팟으로 둘 다 옮기면 대개 붙습니다.');
+        } else if (diffLan) {
+          L.push('');
+          L.push('[서로 다른 망입니다]');
+          L.push('· 직통 경로가 없습니다. 원래는 TURN 중계 서버가 필요한 상황인데,');
+          L.push('  구글 도메인만 열린 망에서는 TURN 을 쓸 수 없습니다.');
+        } else {
+          L.push('· UDP 아웃바운드가 막혀 있을 가능성이 큽니다.');
+        }
+        L.push('');
+        L.push('[권장] 실시간이 꼭 필요하면 Cloud Run 서버를 쓰세요.');
+        L.push('  주소가 *.run.app 이라 구글 도메인이고 WebSocket 을 지원합니다.');
+        L.push('  20~50ms 로 붙습니다. deploy/cloudrun.md 참고.');
+      }
     }
     return L.join('\n');
   },
