@@ -4,6 +4,7 @@
 <script>
   window.BOOT_SCORES = <?!= bootScores ?>;
   window.EXEC_URL = "<?!= execUrl ?>";
+  window.BUILD_VER = "6756fde";
 </script>
 <style>/* diep.io 배치를 그대로 따른 HUD
    좌상단 진화트리 / 우상단 순위표 / 좌하단 스탯 / 하단중앙 점수·레벨 / 우하단 미니맵 */
@@ -141,12 +142,13 @@ html, body {
 .panel h2 { font-size:23px; margin-bottom:12px; }
 .sub { font-size:11px; opacity:.5; margin:5px 0 16px; font-weight:600; }
 
-#nameInput, #roomInput, #wsInput {
+#nameInput, #roomInput, #wsInput, .opts input {
   width:100%; padding:12px 14px; font-size:16px; border-radius:9px; border:1px solid #2b323b;
   background:#0d1115; color:#fff; text-align:center; font-family:inherit; font-weight:700;
 }
 #roomInput { padding:9px; font-size:14px; margin-top:3px; }
 #wsInput { padding:9px; font-size:12px; margin-top:6px; }
+.opts input { padding:8px; font-size:12px; margin-top:3px; text-align:left; }
 #nameInput:focus, #roomInput:focus, #wsInput:focus { outline:none; border-color:#00B2E1; }
 
 #roomStatus {
@@ -249,7 +251,8 @@ html, body {
     <div id="menu">
       <div class="panel">
         <h1>DIEP <span>ARENA</span></h1>
-        <p class="sub">ABCxFF/diepcustom 데이터 기반 · Google Apps Script 단독 구동</p>
+        <p class="sub">ABCxFF/diepcustom 데이터 기반 · Google Apps Script 단독 구동
+          &nbsp;·&nbsp; <span id="verTag"></span></p>
 
         <input id="nameInput" maxlength="16" placeholder="닉네임" autocomplete="off"
                autocorrect="off" autocapitalize="off" spellcheck="false">
@@ -339,6 +342,29 @@ html, body {
             <option value="local">이 브라우저 안에서만</option>
           </select></label>
         </div>
+        <div class="opts" style="grid-template-columns:1fr">
+          <label>다른 망끼리 연결 (TURN 중계)
+            <select id="turnSel">
+              <option value="1">무료 공개 중계 사용</option>
+              <option value="0">사용 안 함 (같은 망끼리만)</option>
+            </select>
+          </label>
+          <label>직접 띄운 TURN 주소 (있으면 이걸 씁니다)
+            <input id="turnUrlIn" placeholder="turn:내서버:3478" autocomplete="off" spellcheck="false">
+          </label>
+          <label>TURN 아이디
+            <input id="turnUserIn" placeholder="" autocomplete="off" spellcheck="false">
+          </label>
+          <label>TURN 비밀번호
+            <input id="turnPassIn" placeholder="" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <p class="note">
+          서로 <b>다른 망</b>에 있으면 공유기가 직통 경로를 안 열어주는 경우가 많아
+          중계 서버를 거쳐야 합니다. 기본값은 무료 공개 중계라 언제든 막힐 수 있고
+          게임 데이터가 제3자 서버를 지나갑니다. 확실히 하려면 coturn 을 직접 띄우세요.
+        </p>
+
         <button id="diagBtn" class="ghost" type="button">연결 진단</button>
         <pre id="diagOut" class="diag hidden"></pre>
         <button id="closeSet" type="button">닫기</button>
@@ -865,10 +891,39 @@ var Cam = {
    연결에 실패하면 그 상대만 기존 Apps Script 경로로 계속 주고받는다.
    ========================================================================= */
 
-var RTC_ICE = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' }
+/* 주소 탐색(STUN). 여러 개 두면 하나가 막혀도 된다. */
+var RTC_STUN = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun2.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478'
 ];
+
+/**
+ * 중계(TURN). 서로 다른 망에 있고 공유기가 까다로우면 직통 경로가 아예 없어서
+ * 중계 서버를 거쳐야만 연결된다. STUN 만으로는 안 된다.
+ * 기본값은 무료 공개 중계라 언제든 막힐 수 있으니, 확실히 하려면 설정에서
+ * 직접 띄운 coturn 주소를 넣는 게 좋다.
+ */
+var RTC_FREE_TURN = [
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+];
+
+function iceServers() {
+  var list = [];
+  for (var i = 0; i < RTC_STUN.length; i++) list.push({ urls: RTC_STUN[i] });
+  var S = (typeof Settings !== 'undefined') ? Settings : {};
+  if (S.turnUrl) {
+    var one = { urls: S.turnUrl };
+    if (S.turnUser) { one.username = S.turnUser; one.credential = S.turnPass || ''; }
+    list.push(one);
+  } else if (S.useTurn !== false) {
+    for (i = 0; i < RTC_FREE_TURN.length; i++) list.push(RTC_FREE_TURN[i]);
+  }
+  return list;
+}
 
 var RTC_SEND_HZ = 33;      // 직통은 대역폭이 싸므로 자주 보낸다 (지연/오차 감소)
 var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 낡은 값으로 본다
@@ -947,7 +1002,13 @@ var Rtc = {
   create: function (peerId, initiator, gen) {
     var self = this;
     var pc;
-    try { pc = new RTCPeerConnection({ iceServers: RTC_ICE }); }
+    try {
+      pc = new RTCPeerConnection({
+        iceServers: iceServers(),
+        iceCandidatePoolSize: 4,          // 후보를 미리 모아 연결을 앞당긴다
+        iceTransportPolicy: 'all'
+      });
+    }
     catch (e) { this.failed++; return null; }
 
     this.gen[peerId] = gen;
@@ -1208,6 +1269,21 @@ var Rtc = {
     L.push('서버가 본 방: ' + (Net.members.length
            ? Net.members.length + '명  [' + Net.members.join(', ') + ']'
            : '(비어 있음)'));
+    L.push('방 이름     : ' + (Net.room || '-'));
+    L.push('내 버전     : ' + (window.BUILD_VER || '?'));
+    var vers = [], mismatch = false;
+    for (var pv in Net.peerVer) {
+      vers.push(pv + ' = ' + Net.peerVer[pv]);
+      if (Net.peerVer[pv] !== window.BUILD_VER) mismatch = true;
+    }
+    L.push('상대 버전   : ' + (vers.length ? vers.join(', ') : '(아직 모름)'));
+    if (mismatch) {
+      L.push('');
+      L.push('★ 버전이 서로 다릅니다. 한쪽이 옛 페이지를 캐시하고 있습니다.');
+      L.push('  옛 버전은 방 이름부터 달라서 같은 주소를 열어도 못 만납니다.');
+      L.push('  아이패드: 사파리 주소창 새로고침을 길게 눌러 [캐시 지우고 새로고침]');
+      L.push('  또는 설정 → Safari → 방문 기록 및 웹 사이트 데이터 지우기');
+    }
     L.push('내 화면의 상대: ' + Object.keys(Net.peers).length + '명');
     if (Net.peerCount < 2) {
       L.push('');
@@ -1243,6 +1319,9 @@ var Rtc = {
       L.push('  협상 세대   : ' + l.gen + '회차');
       L.push('  주소 감춤   : 나 ' + (l.myMdns ? 'mDNS(.local)' : '실주소') +
              ' / 상대 ' + (l.theirMdns ? 'mDNS(.local)' : '실주소'));
+      L.push('  중계(TURN)  : ' + (l.myCandTypes.relay ? '내 후보 있음' : '내 후보 없음') +
+             ' / ' + (l.theirCandTypes.relay ? '상대 후보 있음' : '상대 후보 없음') +
+             (l.pair && l.pair.indexOf('relay') >= 0 ? '  ← 중계로 연결됨' : ''));
       if (l.mySrflx || l.theirSrflx) {
         L.push('  공인 주소   : 나 ' + (l.mySrflx || '-') + ' / 상대 ' + (l.theirSrflx || '-') +
                (l.mySrflx && l.mySrflx === l.theirSrflx ? '  (같은 공인 IP = 같은 망)' : ''));
@@ -1288,10 +1367,18 @@ var Rtc = {
           L.push('· 공유기의 단말 격리(AP isolation / 클라이언트 격리)가 켜져 있어도 막힙니다.');
           L.push('  -> 개인 핫스팟으로 둘 다 옮기면 대개 붙습니다.');
         } else if (diffLan) {
+          var haveRelay = false;
+          for (var k3 in this.links) if (this.links[k3].myCandTypes.relay) haveRelay = true;
           L.push('');
           L.push('[서로 다른 망입니다]');
-          L.push('· 직통 경로가 없습니다. 원래는 TURN 중계 서버가 필요한 상황인데,');
-          L.push('  구글 도메인만 열린 망에서는 TURN 을 쓸 수 없습니다.');
+          if (!haveRelay) {
+            L.push('· 중계(TURN) 후보를 못 얻었습니다. 직통 경로가 없으면 연결이 안 됩니다.');
+            L.push('  설정 → TURN 서버에 직접 띄운 coturn 주소를 넣어 보세요.');
+            L.push('  (기본값인 무료 공개 중계가 막혔거나 응답하지 않는 상태입니다)');
+          } else {
+            L.push('· 중계 후보는 얻었는데 아직 안 붙었습니다. 몇 초 더 기다려 보세요.');
+            L.push('  계속 안 되면 상대 쪽에서 중계가 막힌 것입니다.');
+          }
         } else {
           L.push('· UDP 아웃바운드가 막혀 있을 가능성이 큽니다.');
         }
@@ -1356,7 +1443,7 @@ var Net = {
   rtt: 0, rttN: 0, lastOk: 0, errors: 0, backoff: 0,
   seed: 1, host: '', isHost: false, peerCount: 1,
   sinceServer: 0, serverNow: 0,
-  members: [], serverMe: '', lastOkAt: 0,
+  members: [], serverMe: '', lastOkAt: 0, peerVer: Object.create(null),
   deadPeers: Object.create(null),   // 끊긴 걸 직접 확인한 상대 (서버보다 먼저 안다)
   seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
   lastSig: Object.create(null),
@@ -1469,6 +1556,7 @@ var Net = {
       e: this.outEvents.slice(-14),
       h: role === 'down' ? HOLD_MS : 0,
       since: this.sinceServer,
+      v: window.BUILD_VER || '?',       // 버전이 다르면 규칙이 달라 못 만난다
       g: Rtc.outbox()                   // WebRTC 연결 협상 (붙을 때까지 매번 통째로)
     };
     if (this.isHost && this.wantBots) {
@@ -1521,6 +1609,10 @@ var Net = {
       if (row.t > this.sinceServer) this.sinceServer = row.t;
       /* 이 상태가 몇 ms 전 것인가 - 서버 시계끼리 빼므로 시계 동기화가 필요 없다 */
       var age = Math.max(0, (this.serverNow - row.t)) + downLeg;
+      if (row.v && this.peerVer[row.i] !== row.v) {
+        this.peerVer[row.i] = row.v;
+        if (row.v !== window.BUILD_VER) UIEvents.onVersionMismatch && UIEvents.onVersionMismatch(row.v);
+      }
       Rtc.ensure(row.i);
       this.takeSignals(row.i, row.g);
       /* 내가 호스트고 이 사람이 직통으로 붙어 있으면, 그 사람 탱크는 내가 이미 갖고 있다.
@@ -1864,7 +1956,7 @@ var LocalTransport = {
     var now = Date.now();
     var mkey = 'lt|M|' + p.r, skey = 'lt|S|' + p.r;
     localStorage.setItem('lt|P|' + p.r + '|' + p.i,
-      JSON.stringify({ t: now, s: p.s, e: p.e, b: p.b, g: p.g }));
+      JSON.stringify({ t: now, s: p.s, e: p.e, b: p.b, g: p.g, v: p.v }));
     var members = (localStorage.getItem(mkey) || '').split(',').filter(Boolean);
     if (members.indexOf(p.i) < 0) { members.push(p.i); localStorage.setItem(mkey, members.join(',')); }
     var seed = localStorage.getItem(skey);
@@ -1878,7 +1970,7 @@ var LocalTransport = {
       live.push(members[i]);
       if (members[i] === p.i) continue;
       if (d.t > (p.since || 0)) fresh = true;
-      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g });
+      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g, v: d.v });
     }
     if (live.length <= 1) fresh = true;
     live.sort();
@@ -4371,7 +4463,8 @@ function mixWhite(hex, t) {
    ========================================================================= */
 
 var Settings = {
-  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto', bots: 8, wsUrl: ''
+  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto', bots: 8, wsUrl: '',
+  useTurn: true, turnUrl: '', turnUser: '', turnPass: ''
 };
 
 var Game = {
@@ -4408,6 +4501,7 @@ function boot() {
   el.stickR = $('stickR');
   el.mctx = el.minimap.getContext('2d');
 
+  $('verTag').textContent = '버전 ' + (window.BUILD_VER || '?');
   loadSettings();
   Screen.init(el.canvas, el.stage);
   Screen.setMode(Settings.ratio);
@@ -4440,6 +4534,10 @@ function boot() {
     Game.online = false;
     restoreLocalWorld();          // 점수/레벨/탱크는 그대로 두고 세계만 복구
     toast('호스트가 나갔습니다 · 다음 사람에게 넘깁니다');
+  };
+
+  UIEvents.onVersionMismatch = function (theirs) {
+    toast('상대는 다른 버전(' + theirs + ')입니다 · 캐시를 지우고 새로고침하세요');
   };
 
   UIEvents.onHostChanged = function (who) {
@@ -4684,6 +4782,15 @@ function wireSettings() {
   };
   $('fpsSel').onchange = function () { Settings.fps = this.value === '1'; el.perf.style.display = Settings.fps ? '' : 'none'; saveSettings(); };
   $('closeSet').onclick = function () { el.settings.classList.add('hidden'); };
+  var turnFields = [['turnUrl', 'turnUrlIn'], ['turnUser', 'turnUserIn'], ['turnPass', 'turnPassIn']];
+  turnFields.forEach(function (f) {
+    var node = $(f[1]);
+    node.value = Settings[f[0]] || '';
+    node.onchange = function () { Settings[f[0]] = this.value.trim(); saveSettings(); };
+  });
+  $('turnSel').value = Settings.useTurn ? '1' : '0';
+  $('turnSel').onchange = function () { Settings.useTurn = this.value === '1'; saveSettings(); };
+
   $('diagBtn').onclick = function () {
     var box = $('diagOut');
     box.classList.remove('hidden');

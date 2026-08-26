@@ -13,10 +13,39 @@
    연결에 실패하면 그 상대만 기존 Apps Script 경로로 계속 주고받는다.
    ========================================================================= */
 
-var RTC_ICE = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' }
+/* 주소 탐색(STUN). 여러 개 두면 하나가 막혀도 된다. */
+var RTC_STUN = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun2.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478'
 ];
+
+/**
+ * 중계(TURN). 서로 다른 망에 있고 공유기가 까다로우면 직통 경로가 아예 없어서
+ * 중계 서버를 거쳐야만 연결된다. STUN 만으로는 안 된다.
+ * 기본값은 무료 공개 중계라 언제든 막힐 수 있으니, 확실히 하려면 설정에서
+ * 직접 띄운 coturn 주소를 넣는 게 좋다.
+ */
+var RTC_FREE_TURN = [
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+];
+
+function iceServers() {
+  var list = [];
+  for (var i = 0; i < RTC_STUN.length; i++) list.push({ urls: RTC_STUN[i] });
+  var S = (typeof Settings !== 'undefined') ? Settings : {};
+  if (S.turnUrl) {
+    var one = { urls: S.turnUrl };
+    if (S.turnUser) { one.username = S.turnUser; one.credential = S.turnPass || ''; }
+    list.push(one);
+  } else if (S.useTurn !== false) {
+    for (i = 0; i < RTC_FREE_TURN.length; i++) list.push(RTC_FREE_TURN[i]);
+  }
+  return list;
+}
 
 var RTC_SEND_HZ = 33;      // 직통은 대역폭이 싸므로 자주 보낸다 (지연/오차 감소)
 var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 낡은 값으로 본다
@@ -95,7 +124,13 @@ var Rtc = {
   create: function (peerId, initiator, gen) {
     var self = this;
     var pc;
-    try { pc = new RTCPeerConnection({ iceServers: RTC_ICE }); }
+    try {
+      pc = new RTCPeerConnection({
+        iceServers: iceServers(),
+        iceCandidatePoolSize: 4,          // 후보를 미리 모아 연결을 앞당긴다
+        iceTransportPolicy: 'all'
+      });
+    }
     catch (e) { this.failed++; return null; }
 
     this.gen[peerId] = gen;
@@ -356,6 +391,21 @@ var Rtc = {
     L.push('서버가 본 방: ' + (Net.members.length
            ? Net.members.length + '명  [' + Net.members.join(', ') + ']'
            : '(비어 있음)'));
+    L.push('방 이름     : ' + (Net.room || '-'));
+    L.push('내 버전     : ' + (window.BUILD_VER || '?'));
+    var vers = [], mismatch = false;
+    for (var pv in Net.peerVer) {
+      vers.push(pv + ' = ' + Net.peerVer[pv]);
+      if (Net.peerVer[pv] !== window.BUILD_VER) mismatch = true;
+    }
+    L.push('상대 버전   : ' + (vers.length ? vers.join(', ') : '(아직 모름)'));
+    if (mismatch) {
+      L.push('');
+      L.push('★ 버전이 서로 다릅니다. 한쪽이 옛 페이지를 캐시하고 있습니다.');
+      L.push('  옛 버전은 방 이름부터 달라서 같은 주소를 열어도 못 만납니다.');
+      L.push('  아이패드: 사파리 주소창 새로고침을 길게 눌러 [캐시 지우고 새로고침]');
+      L.push('  또는 설정 → Safari → 방문 기록 및 웹 사이트 데이터 지우기');
+    }
     L.push('내 화면의 상대: ' + Object.keys(Net.peers).length + '명');
     if (Net.peerCount < 2) {
       L.push('');
@@ -391,6 +441,9 @@ var Rtc = {
       L.push('  협상 세대   : ' + l.gen + '회차');
       L.push('  주소 감춤   : 나 ' + (l.myMdns ? 'mDNS(.local)' : '실주소') +
              ' / 상대 ' + (l.theirMdns ? 'mDNS(.local)' : '실주소'));
+      L.push('  중계(TURN)  : ' + (l.myCandTypes.relay ? '내 후보 있음' : '내 후보 없음') +
+             ' / ' + (l.theirCandTypes.relay ? '상대 후보 있음' : '상대 후보 없음') +
+             (l.pair && l.pair.indexOf('relay') >= 0 ? '  ← 중계로 연결됨' : ''));
       if (l.mySrflx || l.theirSrflx) {
         L.push('  공인 주소   : 나 ' + (l.mySrflx || '-') + ' / 상대 ' + (l.theirSrflx || '-') +
                (l.mySrflx && l.mySrflx === l.theirSrflx ? '  (같은 공인 IP = 같은 망)' : ''));
@@ -436,10 +489,18 @@ var Rtc = {
           L.push('· 공유기의 단말 격리(AP isolation / 클라이언트 격리)가 켜져 있어도 막힙니다.');
           L.push('  -> 개인 핫스팟으로 둘 다 옮기면 대개 붙습니다.');
         } else if (diffLan) {
+          var haveRelay = false;
+          for (var k3 in this.links) if (this.links[k3].myCandTypes.relay) haveRelay = true;
           L.push('');
           L.push('[서로 다른 망입니다]');
-          L.push('· 직통 경로가 없습니다. 원래는 TURN 중계 서버가 필요한 상황인데,');
-          L.push('  구글 도메인만 열린 망에서는 TURN 을 쓸 수 없습니다.');
+          if (!haveRelay) {
+            L.push('· 중계(TURN) 후보를 못 얻었습니다. 직통 경로가 없으면 연결이 안 됩니다.');
+            L.push('  설정 → TURN 서버에 직접 띄운 coturn 주소를 넣어 보세요.');
+            L.push('  (기본값인 무료 공개 중계가 막혔거나 응답하지 않는 상태입니다)');
+          } else {
+            L.push('· 중계 후보는 얻었는데 아직 안 붙었습니다. 몇 초 더 기다려 보세요.');
+            L.push('  계속 안 되면 상대 쪽에서 중계가 막힌 것입니다.');
+          }
         } else {
           L.push('· UDP 아웃바운드가 막혀 있을 가능성이 큽니다.');
         }

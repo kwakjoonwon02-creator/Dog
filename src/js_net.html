@@ -41,7 +41,7 @@ var Net = {
   rtt: 0, rttN: 0, lastOk: 0, errors: 0, backoff: 0,
   seed: 1, host: '', isHost: false, peerCount: 1,
   sinceServer: 0, serverNow: 0,
-  members: [], serverMe: '', lastOkAt: 0,
+  members: [], serverMe: '', lastOkAt: 0, peerVer: Object.create(null),
   deadPeers: Object.create(null),   // 끊긴 걸 직접 확인한 상대 (서버보다 먼저 안다)
   seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
   lastSig: Object.create(null),
@@ -154,6 +154,7 @@ var Net = {
       e: this.outEvents.slice(-14),
       h: role === 'down' ? HOLD_MS : 0,
       since: this.sinceServer,
+      v: window.BUILD_VER || '?',       // 버전이 다르면 규칙이 달라 못 만난다
       g: Rtc.outbox()                   // WebRTC 연결 협상 (붙을 때까지 매번 통째로)
     };
     if (this.isHost && this.wantBots) {
@@ -206,6 +207,10 @@ var Net = {
       if (row.t > this.sinceServer) this.sinceServer = row.t;
       /* 이 상태가 몇 ms 전 것인가 - 서버 시계끼리 빼므로 시계 동기화가 필요 없다 */
       var age = Math.max(0, (this.serverNow - row.t)) + downLeg;
+      if (row.v && this.peerVer[row.i] !== row.v) {
+        this.peerVer[row.i] = row.v;
+        if (row.v !== window.BUILD_VER) UIEvents.onVersionMismatch && UIEvents.onVersionMismatch(row.v);
+      }
       Rtc.ensure(row.i);
       this.takeSignals(row.i, row.g);
       /* 내가 호스트고 이 사람이 직통으로 붙어 있으면, 그 사람 탱크는 내가 이미 갖고 있다.
@@ -549,7 +554,7 @@ var LocalTransport = {
     var now = Date.now();
     var mkey = 'lt|M|' + p.r, skey = 'lt|S|' + p.r;
     localStorage.setItem('lt|P|' + p.r + '|' + p.i,
-      JSON.stringify({ t: now, s: p.s, e: p.e, b: p.b, g: p.g }));
+      JSON.stringify({ t: now, s: p.s, e: p.e, b: p.b, g: p.g, v: p.v }));
     var members = (localStorage.getItem(mkey) || '').split(',').filter(Boolean);
     if (members.indexOf(p.i) < 0) { members.push(p.i); localStorage.setItem(mkey, members.join(',')); }
     var seed = localStorage.getItem(skey);
@@ -563,7 +568,7 @@ var LocalTransport = {
       live.push(members[i]);
       if (members[i] === p.i) continue;
       if (d.t > (p.since || 0)) fresh = true;
-      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g });
+      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g, v: d.v });
     }
     if (live.length <= 1) fresh = true;
     live.sort();

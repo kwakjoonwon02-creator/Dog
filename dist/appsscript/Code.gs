@@ -97,7 +97,7 @@ function sync(p) {
 
   /* 1. 내 상태 기록 (플레이어마다 키가 달라 잠금이 필요 없다) */
   cache.put(pkey_(room, id),
-    JSON.stringify({ t: now, s: p.s, e: p.e || [], b: p.b, g: p.g || [] }), ROOM_TTL);
+    JSON.stringify({ t: now, s: p.s, e: p.e || [], b: p.b, g: p.g || [], v: p.v || '' }), ROOM_TTL);
 
   /* 2. 참가자 목록 - 내가 빠져 있으면 넣는다 (경합이 나도 다음 요청에 복구됨) */
   var mkey = 'M|' + room;
@@ -164,7 +164,7 @@ function collect_(cache, room, id, members, since) {
     live.push(members[i]);
     if (members[i] === id) continue;          // 내 상태는 돌려받을 필요 없음
     if (d0.t > since) fresh = true;
-    players.push({ i: members[i], t: d0.t, s: d0.s, e: d0.e, b: d0.b, g: d0.g });
+    players.push({ i: members[i], t: d0.t, s: d0.s, e: d0.e, b: d0.b, g: d0.g, v: d0.v });
   }
   /* 혼자면 기다릴 이유가 없다 */
   if (live.length <= 1) fresh = true;

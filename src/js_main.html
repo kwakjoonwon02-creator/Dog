@@ -7,7 +7,8 @@
    ========================================================================= */
 
 var Settings = {
-  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto', bots: 8, wsUrl: ''
+  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto', bots: 8, wsUrl: '',
+  useTurn: true, turnUrl: '', turnUser: '', turnPass: ''
 };
 
 var Game = {
@@ -44,6 +45,7 @@ function boot() {
   el.stickR = $('stickR');
   el.mctx = el.minimap.getContext('2d');
 
+  $('verTag').textContent = '버전 ' + (window.BUILD_VER || '?');
   loadSettings();
   Screen.init(el.canvas, el.stage);
   Screen.setMode(Settings.ratio);
@@ -76,6 +78,10 @@ function boot() {
     Game.online = false;
     restoreLocalWorld();          // 점수/레벨/탱크는 그대로 두고 세계만 복구
     toast('호스트가 나갔습니다 · 다음 사람에게 넘깁니다');
+  };
+
+  UIEvents.onVersionMismatch = function (theirs) {
+    toast('상대는 다른 버전(' + theirs + ')입니다 · 캐시를 지우고 새로고침하세요');
   };
 
   UIEvents.onHostChanged = function (who) {
@@ -320,6 +326,15 @@ function wireSettings() {
   };
   $('fpsSel').onchange = function () { Settings.fps = this.value === '1'; el.perf.style.display = Settings.fps ? '' : 'none'; saveSettings(); };
   $('closeSet').onclick = function () { el.settings.classList.add('hidden'); };
+  var turnFields = [['turnUrl', 'turnUrlIn'], ['turnUser', 'turnUserIn'], ['turnPass', 'turnPassIn']];
+  turnFields.forEach(function (f) {
+    var node = $(f[1]);
+    node.value = Settings[f[0]] || '';
+    node.onchange = function () { Settings[f[0]] = this.value.trim(); saveSettings(); };
+  });
+  $('turnSel').value = Settings.useTurn ? '1' : '0';
+  $('turnSel').onchange = function () { Settings.useTurn = this.value === '1'; saveSettings(); };
+
   $('diagBtn').onclick = function () {
     var box = $('diagOut');
     box.classList.remove('hidden');

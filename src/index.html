@@ -2,6 +2,7 @@
 <script>
   window.BOOT_SCORES = <?!= bootScores ?>;
   window.EXEC_URL = "<?!= execUrl ?>";
+  window.BUILD_VER = "__BUILD__";
 </script>
 <style><?!= include('styles'); ?></style>
 
@@ -55,7 +56,8 @@
     <div id="menu">
       <div class="panel">
         <h1>DIEP <span>ARENA</span></h1>
-        <p class="sub">ABCxFF/diepcustom 데이터 기반 · Google Apps Script 단독 구동</p>
+        <p class="sub">ABCxFF/diepcustom 데이터 기반 · Google Apps Script 단독 구동
+          &nbsp;·&nbsp; <span id="verTag"></span></p>
 
         <input id="nameInput" maxlength="16" placeholder="닉네임" autocomplete="off"
                autocorrect="off" autocapitalize="off" spellcheck="false">
@@ -145,6 +147,29 @@
             <option value="local">이 브라우저 안에서만</option>
           </select></label>
         </div>
+        <div class="opts" style="grid-template-columns:1fr">
+          <label>다른 망끼리 연결 (TURN 중계)
+            <select id="turnSel">
+              <option value="1">무료 공개 중계 사용</option>
+              <option value="0">사용 안 함 (같은 망끼리만)</option>
+            </select>
+          </label>
+          <label>직접 띄운 TURN 주소 (있으면 이걸 씁니다)
+            <input id="turnUrlIn" placeholder="turn:내서버:3478" autocomplete="off" spellcheck="false">
+          </label>
+          <label>TURN 아이디
+            <input id="turnUserIn" placeholder="" autocomplete="off" spellcheck="false">
+          </label>
+          <label>TURN 비밀번호
+            <input id="turnPassIn" placeholder="" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <p class="note">
+          서로 <b>다른 망</b>에 있으면 공유기가 직통 경로를 안 열어주는 경우가 많아
+          중계 서버를 거쳐야 합니다. 기본값은 무료 공개 중계라 언제든 막힐 수 있고
+          게임 데이터가 제3자 서버를 지나갑니다. 확실히 하려면 coturn 을 직접 띄우세요.
+        </p>
+
         <button id="diagBtn" class="ghost" type="button">연결 진단</button>
         <pre id="diagOut" class="diag hidden"></pre>
         <button id="closeSet" type="button">닫기</button>

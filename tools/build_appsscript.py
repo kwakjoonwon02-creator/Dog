@@ -9,6 +9,7 @@ src/ 는 파일이 12개라 편집기에 하나씩 옮기기 번거롭다. inclu
 `Code.gs` + `index` 두 개만 만들면 되게 한다. 서버 템플릿 변수(bootScores, execUrl)는
 Apps Script 가 채워야 하므로 그대로 남긴다.
 """
+import hashlib
 import os
 import re
 import shutil
@@ -24,9 +25,23 @@ def read(name):
         return f.read()
 
 
+def build_version(parts):
+    """소스 전체의 짧은 해시. 두 기기가 같은 버전을 보고 있는지 확인하는 데 쓴다."""
+    h = hashlib.sha1("".join(parts).encode("utf-8")).hexdigest()[:7]
+    return h
+
+
 def inline():
-    """index.html 의 include 를 전부 펼친 문자열을 돌려준다."""
-    return INCLUDE.sub(lambda m: read(m.group(1)), read("index"))
+    """index.html 의 include 를 전부 펼치고 버전을 박은 문자열을 돌려준다."""
+    parts = []
+
+    def grab(m):
+        body = read(m.group(1))
+        parts.append(body)
+        return body
+
+    out = INCLUDE.sub(grab, read("index"))
+    return out.replace("__BUILD__", build_version(parts))
 
 
 def main():

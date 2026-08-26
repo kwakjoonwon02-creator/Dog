@@ -4,6 +4,7 @@
  *  배포 이미지에 파이썬이나 dist/ 가 필요 없다)
  */
 'use strict';
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -27,11 +28,13 @@ let cache = null;
 
 function build() {
   const read = (n) => fs.readFileSync(path.join(SRC, n + '.html'), 'utf8');
+  const parts = [];
   let body = read('index')
-    .replace(INCLUDE, (_, name) => read(name))
+    .replace(INCLUDE, (_, name) => { const b = read(name); parts.push(b); return b; })
     .replace('<?!= bootScores ?>', '[]')
     .replace('"<?!= execUrl ?>"', '""');
-  return HEAD + body + TAIL;
+  const ver = crypto.createHash('sha1').update(parts.join('')).digest('hex').slice(0, 7);
+  return HEAD + body.replace('__BUILD__', ver) + TAIL;
 }
 
 function getClientHtml(useCache = true) {
