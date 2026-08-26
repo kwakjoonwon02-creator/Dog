@@ -19,7 +19,9 @@ var RTC_ICE = [
 ];
 
 var RTC_SEND_HZ = 33;      // 직통은 대역폭이 싸므로 자주 보낸다 (지연/오차 감소)
-var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 죽은 연결로 본다
+var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 낡은 값으로 본다
+var HOST_GONE_MS = 1500;   // 호스트가 이만큼 조용하면 사라진 것으로 본다 (25Hz 로 보내오므로)
+var GUEST_GONE_MS = 4000;  // 손님이 이만큼 조용하면 나간 것으로 본다
 var RTC_TIMEOUT = 15000;   // 연결 시도 제한. 세대가 있어 재시도가 안전하므로 짧게 잡는다
 
 /** "candidate:... typ host" 에서 종류만 뽑는다 */
@@ -123,7 +125,8 @@ var Rtc = {
     pc.onconnectionstatechange = function () {
       var st = pc.connectionState;
       link.note = st;
-      if (st === 'failed' || st === 'closed') self.drop(peerId, true);
+      if (st === 'closed') self.drop(peerId, true, true);
+      else if (st === 'failed') self.drop(peerId, true);
     };
     pc.oniceconnectionstatechange = function () {
       link.ice = pc.iceConnectionState;
@@ -158,7 +161,7 @@ var Rtc = {
       self.wire2(link);
       UIEvents.onRtc && UIEvents.onRtc();
     };
-    dc.onclose = function () { self.drop(link.id, true); };
+    dc.onclose = function () { self.drop(link.id, true, true); };
     dc.onmessage = function (e) { self.onData(link, e.data); };
   },
 
@@ -173,9 +176,16 @@ var Rtc = {
     }
   },
 
-  drop: function (peerId, countFail) {
+  /**
+   * hard = 상대가 실제로 사라진 것(채널이 닫힘). 이 경우에만 죽음으로 표시해
+   * 서버가 알아채기 전에 다음 사람에게 호스트를 넘긴다.
+   * 재시도 타임아웃은 상대가 살아 있을 수 있으므로 표시하지 않는다.
+   */
+  drop: function (peerId, countFail, hard) {
+    var wasMyHost = (Ws.viaRtc && peerId === Net.host);
+    if (hard) Net.markDead(peerId);          // 여기서 Net.host 가 바뀔 수 있다
     if (Host.active) Host.removeClient(peerId);
-    if (Ws.viaRtc && peerId === Net.host) {
+    if (wasMyHost) {
       Ws.detachRtc();
       UIEvents.onLeaveHost && UIEvents.onLeaveHost();
     }
@@ -293,17 +303,27 @@ var Rtc = {
     if (!this.enabled || !this.supported) return;
     var now = performance.now();
 
-    /* 호스트가 바뀌었으면 역할을 다시 잡는다 */
-    if (this.wasHost !== Net.isHost) {
+    /* 호스트가 바뀌었으면 그 자리에서 역할을 다시 잡는다 */
+    if (this.wasHost !== Net.isHost || this.knownHost !== Net.host) {
       this.wasHost = Net.isHost;
+      this.knownHost = Net.host;
       if (!Net.isHost) Host.stop();
+      else Host.start();
       for (var g in this.links) if (!this.wanted(g)) this.drop(g);
+      /* 새 호스트에게 곧바로 붙는다 (서버 응답을 기다리지 않는다) */
+      if (!Net.isHost && Net.host && Net.host !== Net.id) this.ensure(Net.host);
     }
 
     for (var k in this.links) {
       var l = this.links[k];
       if (!l.open && now - l.startedAt > RTC_TIMEOUT) { this.drop(k, true); continue; }
-      if (l.open && now - l.lastMsg > RTC_STALE_MS * 8) { this.drop(k, true); continue; }
+      if (l.open) {
+        /* 브라우저가 채널 종료를 알려주기까지 몇 초 걸릴 수 있어 직접 잰다 */
+        var quiet = now - l.lastMsg;
+        var limit = (Ws.viaRtc && k === Net.host) ? HOST_GONE_MS
+                  : (Host.active ? GUEST_GONE_MS : RTC_STALE_MS * 8);
+        if (quiet > limit) { this.drop(k, true, true); continue; }
+      }
       if (!l.open && now - (l.statAt || 0) > 1500) { l.statAt = now; pollPair(l); }
     }
 

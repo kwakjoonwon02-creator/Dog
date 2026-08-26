@@ -25,6 +25,7 @@ var MAX_MEMBERS = 12;     // 롱폴링이 동시 실행 슬롯을 잡으므로 �
 /* 롱폴링 - 새 소식이 생길 때까지 응답을 붙잡아 둔다.
    Apps Script 는 스트리밍(SSE)을 못 하지만 요청을 붙잡는 것은 된다.
    ContentService 가 응답을 버퍼링하므로 이게 유일한 서버 푸시 수단이다. */
+var PRESENCE_MS = 4000;   // 이 시간 넘게 소식 없으면 나간 것으로 본다(호스트 승계를 빠르게)
 var HOLD_MAX = 5000;      // 한 요청을 붙잡아 둘 최대 시간(ms)
 var HOLD_STEP = 30;       // 캐시를 다시 확인하는 간격(ms)
 var MEMBER_RECHECK = 8;   // 몇 번마다 참가자 목록을 다시 읽을지
@@ -152,17 +153,18 @@ function collect_(cache, room, id, members, since) {
   }
   var all = keys.length ? cache.getAll(keys) : {};
   var players = [], live = [], fresh = false;
+  var now = Date.now();
   for (i = 0; i < members.length; i++) {
     if (!members[i]) continue;
     var v = all[pkey_(room, members[i])];
     if (!v) continue;                        // 만료됨 = 나간 것으로 본다
+    var d0;
+    try { d0 = JSON.parse(v); } catch (err) { continue; }
+    if (now - d0.t > PRESENCE_MS) continue;  // 소식이 끊긴 지 오래됨 = 나간 것으로 본다
     live.push(members[i]);
     if (members[i] === id) continue;          // 내 상태는 돌려받을 필요 없음
-    try {
-      var d = JSON.parse(v);
-      if (d.t > since) fresh = true;
-      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g });
-    } catch (err) { /* 무시 */ }
+    if (d0.t > since) fresh = true;
+    players.push({ i: members[i], t: d0.t, s: d0.s, e: d0.e, b: d0.b, g: d0.g });
   }
   /* 혼자면 기다릴 이유가 없다 */
   if (live.length <= 1) fresh = true;

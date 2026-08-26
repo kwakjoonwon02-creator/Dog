@@ -49,6 +49,8 @@ const s1 = await a.evaluate(() => ({
   snapEnts: Snap.map.size, tanks: World.tanks.length, shapes: World.shapes.length,
   projs: World.projs.length, ping: Ws.ping, fps: Math.round(Game.fps),
   hp: Math.round(World.player.health), max: World.player.maxHealth,
+  level: World.player.level, hpStat: World.player.stat[6],
+  expectMax: 50 + 2 * (World.player.level - 1) + World.player.stat[6] * 20,
   wsUrl: document.getElementById('wsInput').value
 }));
 console.log('실시간 접속');
@@ -58,7 +60,9 @@ ok('WELCOME 수신 (시드/경기장/tps)', s1.seed > 0 && s1.arena === 11150 &&
    { seed: s1.seed, arena: s1.arena, tps: s1.tps });
 ok('스냅샷으로 엔티티 수신', s1.snapEnts > 0, s1.snapEnts);
 ok('도형이 보임', s1.shapes > 0, s1.shapes);
-ok('내 체력 = 원본 Lv1 값 50', s1.max === 50 && s1.hp === 50, [s1.hp, s1.max]);
+/* 체력 = def.maxHealth + 2*(레벨-1) + 20*체력스탯  (TankBody.calculateStatData) */
+ok('최대 체력이 원본 공식과 일치', s1.max === s1.expectMax && s1.hp <= s1.max,
+   { hp: s1.hp, max: s1.max, level: s1.level, expect: s1.expectMax });
 ok('60fps 유지', s1.fps >= 50, s1.fps);
 ok('핑 측정됨', s1.ping >= 0 && s1.ping < 200, s1.ping);
 

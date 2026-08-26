@@ -104,10 +104,27 @@ function handle(c, buf) {
 
   switch (op) {
     case P.C_JOIN: {
-      const n = buf.readUInt8(1);
+      const n = Math.max(0, Math.min(buf.readUInt8(1), buf.length - 2));
       const name = buf.toString('utf8', 2, 2 + n) || 'unnamed';
       const t = room.spawn(c, name);
       c.tank = t;
+      /* 진행 상황을 함께 보냈다면 이어준다 (호스트 승계 / 재접속) */
+      let o = 2 + n;
+      if (t && buf.length >= o + 14) {
+        const W = room.ctx;
+        t.scoreVal = buf.readUInt32LE(o); o += 4;
+        const lv = Math.max(1, Math.min(W.MAX_PLAYER_LEVEL, buf.readUInt8(o))); o += 1;
+        const did = buf.readUInt8(o); o += 1;
+        for (let i = 0; i < 8; i++) t.stat[i] = Math.max(0, Math.min(W.MAX_STAT, buf.readUInt8(o + i)));
+        o += 8;
+        if (W.TANK_BY_ID[did]) { t.def = W.TANK_BY_ID[did]; W.World.buildBarrels(t); }
+        t.level = lv;
+        t.statsSpent = 0;
+        for (let i = 0; i < 8; i++) t.statsSpent += t.stat[i];
+        t.statsAvailable = Math.max(0, W.calculateStatCount(lv) - t.statsSpent);
+        t.maxHealth = 0;
+        W.calcStats(t, true);
+      }
       break;
     }
     case P.C_INPUT: {

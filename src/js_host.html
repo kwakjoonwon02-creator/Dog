@@ -85,7 +85,23 @@ var Host = {
         var bytes = new Uint8Array(v.buffer, v.byteOffset + 2, n);
         var name = '?';
         try { name = new TextDecoder().decode(bytes); } catch (e) {}
-        this.spawn(c, name);
+        var t = this.spawn(c, name);
+        /* 호스트가 바뀌어 다시 붙은 경우 - 진행 상황을 이어준다 */
+        var o = 2 + n;
+        if (t && v.byteLength >= o + 14) {
+          t.scoreVal = v.getUint32(o, true); o += 4;
+          var lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, v.getUint8(o))); o += 1;
+          var did = v.getUint8(o); o += 1;
+          for (var si = 0; si < 8; si++) t.stat[si] = Math.max(0, Math.min(MAX_STAT, v.getUint8(o + si)));
+          o += 8;
+          if (TANK_BY_ID[did]) { t.def = TANK_BY_ID[did]; World.buildBarrels(t); }
+          t.level = lv;
+          t.statsSpent = 0;
+          for (si = 0; si < 8; si++) t.statsSpent += t.stat[si];
+          t.statsAvailable = Math.max(0, calculateStatCount(lv) - t.statsSpent);
+          t.maxHealth = 0;
+          calcStats(t, true);
+        }
         break;
       }
       case C_INPUT: {

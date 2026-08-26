@@ -96,12 +96,23 @@ var Ws = {
     clearTimeout(this._pingT);
   },
 
+  /**
+   * 접속. 지금까지의 진행 상황(점수/레벨/탱크/스탯)을 같이 보낸다.
+   * 호스트가 바뀌어 새 호스트에 붙을 때 처음부터 다시 시작하지 않기 위함이다.
+   */
   sendJoin: function (name) {
     var nb = new TextEncoder().encode(name.slice(0, 16));
-    var buf = new Uint8Array(2 + nb.length);
-    buf[0] = C_JOIN; buf[1] = nb.length;
-    buf.set(nb, 2);
-    this.raw(buf.buffer);
+    var p = World.player;
+    var buf = new ArrayBuffer(2 + nb.length + 4 + 1 + 1 + 8);
+    var v = new DataView(buf), o = 0;
+    v.setUint8(o, C_JOIN); o += 1;
+    v.setUint8(o, nb.length); o += 1;
+    new Uint8Array(buf, o).set(nb); o += nb.length;
+    v.setUint32(o, p ? Math.max(0, p.scoreVal | 0) : 0, true); o += 4;
+    v.setUint8(o, p ? p.level : 1); o += 1;
+    v.setUint8(o, p ? p.def.id : 0); o += 1;
+    for (var i = 0; i < 8; i++) { v.setUint8(o, p ? p.stat[i] : 0); o += 1; }
+    this.raw(buf);
     this.joined = true;
   },
 

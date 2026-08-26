@@ -42,6 +42,7 @@ var Net = {
   seed: 1, host: '', isHost: false, peerCount: 1,
   sinceServer: 0, serverNow: 0,
   members: [], serverMe: '', lastOkAt: 0,
+  deadPeers: Object.create(null),   // 끊긴 걸 직접 확인한 상대 (서버보다 먼저 안다)
   seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
   lastSig: Object.create(null),
   wantBots: 0, onError: null, joinCb: null,
@@ -185,9 +186,12 @@ var Net = {
     this.members = res.mem || [];
     this.serverMe = res.me || '';
     this.lastOkAt = performance.now();
-    this.host = res.host || this.id;
+    /* 목록에서 사라진 상대는 죽음 표시를 지운다 */
+    for (var dk in this.deadPeers) {
+      if (this.members.indexOf(dk) < 0) delete this.deadPeers[dk];
+    }
     var wasHost = this.isHost;
-    this.isHost = (this.host === this.id);
+    this.electHost();
     if (this.isHost && !wasHost) UIEvents.onBecameHost && UIEvents.onBecameHost();
     this.peerCount = res.n || 1;
 
@@ -204,6 +208,9 @@ var Net = {
       var age = Math.max(0, (this.serverNow - row.t)) + downLeg;
       Rtc.ensure(row.i);
       this.takeSignals(row.i, row.g);
+      /* 내가 호스트고 이 사람이 직통으로 붙어 있으면, 그 사람 탱크는 내가 이미 갖고 있다.
+         Apps Script 쪽으로 또 만들면 같은 사람이 둘로 보인다. */
+      if (Host.active && Host.clients[row.i]) { this.dropPeer(row.i); continue; }
       /* 직통(WebRTC)이 살아 있으면 그쪽이 훨씬 빠르므로 이 값은 버린다 */
       if (row.s && !Rtc.isLive(row.i)) this.applyPeer(row.i, row.s, age, false);
       if (!Rtc.isLive(row.i)) this.applyEvents(row.i, row.e);
@@ -224,8 +231,38 @@ var Net = {
     for (var i = 0; i < list.length; i++) Rtc.onBundle(from, list[i]);
   },
 
+  /**
+   * 호스트는 방 참가자 중 id 가 가장 작은 사람. 단, 끊긴 걸 내가 직접 확인한 사람은 뺀다.
+   * 데이터 채널이 끊기는 순간 알 수 있으므로 서버가 알아채기 전에 승계된다.
+   */
+  electHost: function () {
+    var m = this.members, best = '';
+    var now = performance.now();
+    for (var i = 0; i < m.length; i++) {
+      var id = m[i];
+      if (!id) continue;
+      /* 잘못 표시했을 수 있으니 10초 뒤에는 다시 후보로 본다 */
+      if (this.deadPeers[id] && now - this.deadPeers[id] < 10000) continue;
+      if (!best || id < best) best = id;
+    }
+    if (!best) best = this.id;
+    var changed = (best !== this.host);
+    this.host = best;
+    this.isHost = (best === this.id);
+    if (changed) UIEvents.onHostChanged && UIEvents.onHostChanged(best);
+    return best;
+  },
+
+  /** 끊긴 걸 직접 확인했다 - 서버를 기다리지 않고 바로 승계한다 */
+  markDead: function (netId) {
+    if (this.deadPeers[netId]) return;
+    this.deadPeers[netId] = performance.now();
+    this.electHost();
+  },
+
   applyPeer: function (netId, s, ageMs, isBot) {
-    if (Game.online) return;          // 호스트 판정 모드에서는 스냅샷만 쓴다
+    if (Game.online) return;                            // 손님: 스냅샷만 쓴다
+    if (Host.active && Host.clients[netId]) return;     // 호스트: 이미 내가 굴리는 사람이다
     var e = this.peers[netId];
     if (!e) {
       /* 죽은 상태로 계속 들어오는 사람을 되살리지 않는다 (부활하면 플래그가 풀린다) */

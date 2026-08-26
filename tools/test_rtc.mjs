@@ -101,6 +101,36 @@ const shots = await G.evaluate(() =>
   World.projs.filter(p => p.isNet).length);
 ok('탄환이 호스트에서 내려옴', shots > 0, shots);
 
+/* 호스트가 사라지면 즉시 다음 사람이 이어받는가 */
+await H.evaluate(() => {
+  const g = World.tanks.find(t => !t.isPlayer && !t.isBot);
+  if (g) g.scoreVal = 4321;                 // 손님에게 점수를 준다
+});
+await G.waitForTimeout(700);
+const scoreBefore = await G.evaluate(() => World.player.scoreVal);
+ok('손님 점수가 호스트에서 내려옴', scoreBefore === 4321, scoreBefore);
+
+const t0 = Date.now();
+await H.close();                            // 호스트가 사라진다
+let taken = null, tookMs = 0;
+for (let i = 0; i < 40; i++) {
+  await G.waitForTimeout(200);
+  taken = await G.evaluate(() => ({
+    host: Host.active, online: Game.online, isHost: Net.isHost,
+    score: World.player.scoreVal, alive: World.player.alive,
+    shapes: World.shapes.length
+  }));
+  if (taken.host) { tookMs = Date.now() - t0; break; }
+}
+ok('호스트 이탈 후 즉시 승계 (<3초)', taken.host && tookMs < 3000, { tookMs, ...taken });
+ok('승계해도 점수가 유지됨', taken.score === 4321, taken.score);
+ok('승계 후 세계가 복구됨', taken.shapes > 0, taken.shapes);
+
+await browser.close();
+console.log(failed ? `\n실패 ${failed}건` : '\n전부 통과');
+process.exit(failed ? 1 : 0);
+
+/* 아래는 호스트 승계 테스트 전에 끝난다 */
 /* 한쪽에서만 끊겼을 때 양쪽이 같이 다시 붙는가 (예전에는 여기서 영구히 꼬였다) */
 await H.evaluate(() => { for (const k in Rtc.links) Rtc.drop(k, true); });
 let back = null;

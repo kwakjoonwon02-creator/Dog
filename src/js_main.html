@@ -74,9 +74,13 @@ function boot() {
   UIEvents.onLeaveHost = function () {
     if (!Game.online) return;
     Game.online = false;
-    Snap.reset();
-    toast('호스트 연결이 끊어졌습니다');
-    beginWorld(World.player ? World.player.name : 'unnamed', World.seed, 0);
+    restoreLocalWorld();          // 점수/레벨/탱크는 그대로 두고 세계만 복구
+    toast('호스트가 나갔습니다 · 다음 사람에게 넘깁니다');
+  };
+
+  UIEvents.onHostChanged = function (who) {
+    if (!Net.active) return;
+    if (who === Net.id) toast('내가 새 호스트입니다');
   };
 
   UIEvents.onHost = function (on) {
@@ -226,6 +230,17 @@ function onOnlineDeath(info) {
     '<div>' + info.kills + ' kills &middot; ' + ((secs / 60) | 0) + 'm ' + (secs % 60) + 's</div>' +
     (info.killer ? '<div style="opacity:.6">killed by ' + escapeHtml(info.killer) + '</div>' : '');
   el.dead.classList.remove('hidden');
+}
+
+/** 호스트를 잃었을 때 - 내 탱크는 살려두고 주변 세계만 되살린다 */
+function restoreLocalWorld() {
+  var p = World.player;
+  Snap.reset();
+  World.tanks.length = World.shapes.length = World.projs.length = World.fx.length = 0;
+  if (p) { p.alive = true; p.dying = 0; World.tanks.push(p); }
+  World.seed = 0;
+  World.reseedShapes((Math.random() * 0x7FFFFFFF) | 0);
+  if (Net.isHost && Game.wantBots) World.ensureBots(Game.wantBots);
 }
 
 /** 내 탱크만 로컬에서 미리 움직인다 (발사/충돌은 서버가 판정) */
@@ -391,6 +406,8 @@ function loop(now) {
     Input.sample(Screen, Cam);
     predictSelf(dt);
     Ws.update(dt);
+    Net.update(dt);        // 방 유지 - 호스트가 바뀌면 알아야 한다
+    Rtc.update(dt);        // 역할 전환 / 재연결
     Snap.interpolate(now);
     var op = World.player;
     if (op) Cam.update(op.x, op.y, op.def.ff, op.level, Screen, false);

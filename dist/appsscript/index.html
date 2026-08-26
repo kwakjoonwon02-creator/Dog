@@ -871,7 +871,9 @@ var RTC_ICE = [
 ];
 
 var RTC_SEND_HZ = 33;      // 직통은 대역폭이 싸므로 자주 보낸다 (지연/오차 감소)
-var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 죽은 연결로 본다
+var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 낡은 값으로 본다
+var HOST_GONE_MS = 1500;   // 호스트가 이만큼 조용하면 사라진 것으로 본다 (25Hz 로 보내오므로)
+var GUEST_GONE_MS = 4000;  // 손님이 이만큼 조용하면 나간 것으로 본다
 var RTC_TIMEOUT = 15000;   // 연결 시도 제한. 세대가 있어 재시도가 안전하므로 짧게 잡는다
 
 /** "candidate:... typ host" 에서 종류만 뽑는다 */
@@ -975,7 +977,8 @@ var Rtc = {
     pc.onconnectionstatechange = function () {
       var st = pc.connectionState;
       link.note = st;
-      if (st === 'failed' || st === 'closed') self.drop(peerId, true);
+      if (st === 'closed') self.drop(peerId, true, true);
+      else if (st === 'failed') self.drop(peerId, true);
     };
     pc.oniceconnectionstatechange = function () {
       link.ice = pc.iceConnectionState;
@@ -1010,7 +1013,7 @@ var Rtc = {
       self.wire2(link);
       UIEvents.onRtc && UIEvents.onRtc();
     };
-    dc.onclose = function () { self.drop(link.id, true); };
+    dc.onclose = function () { self.drop(link.id, true, true); };
     dc.onmessage = function (e) { self.onData(link, e.data); };
   },
 
@@ -1025,9 +1028,16 @@ var Rtc = {
     }
   },
 
-  drop: function (peerId, countFail) {
+  /**
+   * hard = 상대가 실제로 사라진 것(채널이 닫힘). 이 경우에만 죽음으로 표시해
+   * 서버가 알아채기 전에 다음 사람에게 호스트를 넘긴다.
+   * 재시도 타임아웃은 상대가 살아 있을 수 있으므로 표시하지 않는다.
+   */
+  drop: function (peerId, countFail, hard) {
+    var wasMyHost = (Ws.viaRtc && peerId === Net.host);
+    if (hard) Net.markDead(peerId);          // 여기서 Net.host 가 바뀔 수 있다
     if (Host.active) Host.removeClient(peerId);
-    if (Ws.viaRtc && peerId === Net.host) {
+    if (wasMyHost) {
       Ws.detachRtc();
       UIEvents.onLeaveHost && UIEvents.onLeaveHost();
     }
@@ -1145,17 +1155,27 @@ var Rtc = {
     if (!this.enabled || !this.supported) return;
     var now = performance.now();
 
-    /* 호스트가 바뀌었으면 역할을 다시 잡는다 */
-    if (this.wasHost !== Net.isHost) {
+    /* 호스트가 바뀌었으면 그 자리에서 역할을 다시 잡는다 */
+    if (this.wasHost !== Net.isHost || this.knownHost !== Net.host) {
       this.wasHost = Net.isHost;
+      this.knownHost = Net.host;
       if (!Net.isHost) Host.stop();
+      else Host.start();
       for (var g in this.links) if (!this.wanted(g)) this.drop(g);
+      /* 새 호스트에게 곧바로 붙는다 (서버 응답을 기다리지 않는다) */
+      if (!Net.isHost && Net.host && Net.host !== Net.id) this.ensure(Net.host);
     }
 
     for (var k in this.links) {
       var l = this.links[k];
       if (!l.open && now - l.startedAt > RTC_TIMEOUT) { this.drop(k, true); continue; }
-      if (l.open && now - l.lastMsg > RTC_STALE_MS * 8) { this.drop(k, true); continue; }
+      if (l.open) {
+        /* 브라우저가 채널 종료를 알려주기까지 몇 초 걸릴 수 있어 직접 잰다 */
+        var quiet = now - l.lastMsg;
+        var limit = (Ws.viaRtc && k === Net.host) ? HOST_GONE_MS
+                  : (Host.active ? GUEST_GONE_MS : RTC_STALE_MS * 8);
+        if (quiet > limit) { this.drop(k, true, true); continue; }
+      }
       if (!l.open && now - (l.statAt || 0) > 1500) { l.statAt = now; pollPair(l); }
     }
 
@@ -1337,6 +1357,7 @@ var Net = {
   seed: 1, host: '', isHost: false, peerCount: 1,
   sinceServer: 0, serverNow: 0,
   members: [], serverMe: '', lastOkAt: 0,
+  deadPeers: Object.create(null),   // 끊긴 걸 직접 확인한 상대 (서버보다 먼저 안다)
   seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
   lastSig: Object.create(null),
   wantBots: 0, onError: null, joinCb: null,
@@ -1480,9 +1501,12 @@ var Net = {
     this.members = res.mem || [];
     this.serverMe = res.me || '';
     this.lastOkAt = performance.now();
-    this.host = res.host || this.id;
+    /* 목록에서 사라진 상대는 죽음 표시를 지운다 */
+    for (var dk in this.deadPeers) {
+      if (this.members.indexOf(dk) < 0) delete this.deadPeers[dk];
+    }
     var wasHost = this.isHost;
-    this.isHost = (this.host === this.id);
+    this.electHost();
     if (this.isHost && !wasHost) UIEvents.onBecameHost && UIEvents.onBecameHost();
     this.peerCount = res.n || 1;
 
@@ -1499,6 +1523,9 @@ var Net = {
       var age = Math.max(0, (this.serverNow - row.t)) + downLeg;
       Rtc.ensure(row.i);
       this.takeSignals(row.i, row.g);
+      /* 내가 호스트고 이 사람이 직통으로 붙어 있으면, 그 사람 탱크는 내가 이미 갖고 있다.
+         Apps Script 쪽으로 또 만들면 같은 사람이 둘로 보인다. */
+      if (Host.active && Host.clients[row.i]) { this.dropPeer(row.i); continue; }
       /* 직통(WebRTC)이 살아 있으면 그쪽이 훨씬 빠르므로 이 값은 버린다 */
       if (row.s && !Rtc.isLive(row.i)) this.applyPeer(row.i, row.s, age, false);
       if (!Rtc.isLive(row.i)) this.applyEvents(row.i, row.e);
@@ -1519,8 +1546,38 @@ var Net = {
     for (var i = 0; i < list.length; i++) Rtc.onBundle(from, list[i]);
   },
 
+  /**
+   * 호스트는 방 참가자 중 id 가 가장 작은 사람. 단, 끊긴 걸 내가 직접 확인한 사람은 뺀다.
+   * 데이터 채널이 끊기는 순간 알 수 있으므로 서버가 알아채기 전에 승계된다.
+   */
+  electHost: function () {
+    var m = this.members, best = '';
+    var now = performance.now();
+    for (var i = 0; i < m.length; i++) {
+      var id = m[i];
+      if (!id) continue;
+      /* 잘못 표시했을 수 있으니 10초 뒤에는 다시 후보로 본다 */
+      if (this.deadPeers[id] && now - this.deadPeers[id] < 10000) continue;
+      if (!best || id < best) best = id;
+    }
+    if (!best) best = this.id;
+    var changed = (best !== this.host);
+    this.host = best;
+    this.isHost = (best === this.id);
+    if (changed) UIEvents.onHostChanged && UIEvents.onHostChanged(best);
+    return best;
+  },
+
+  /** 끊긴 걸 직접 확인했다 - 서버를 기다리지 않고 바로 승계한다 */
+  markDead: function (netId) {
+    if (this.deadPeers[netId]) return;
+    this.deadPeers[netId] = performance.now();
+    this.electHost();
+  },
+
   applyPeer: function (netId, s, ageMs, isBot) {
-    if (Game.online) return;          // 호스트 판정 모드에서는 스냅샷만 쓴다
+    if (Game.online) return;                            // 손님: 스냅샷만 쓴다
+    if (Host.active && Host.clients[netId]) return;     // 호스트: 이미 내가 굴리는 사람이다
     var e = this.peers[netId];
     if (!e) {
       /* 죽은 상태로 계속 들어오는 사람을 되살리지 않는다 (부활하면 플래그가 풀린다) */
@@ -1930,12 +1987,23 @@ var Ws = {
     clearTimeout(this._pingT);
   },
 
+  /**
+   * 접속. 지금까지의 진행 상황(점수/레벨/탱크/스탯)을 같이 보낸다.
+   * 호스트가 바뀌어 새 호스트에 붙을 때 처음부터 다시 시작하지 않기 위함이다.
+   */
   sendJoin: function (name) {
     var nb = new TextEncoder().encode(name.slice(0, 16));
-    var buf = new Uint8Array(2 + nb.length);
-    buf[0] = C_JOIN; buf[1] = nb.length;
-    buf.set(nb, 2);
-    this.raw(buf.buffer);
+    var p = World.player;
+    var buf = new ArrayBuffer(2 + nb.length + 4 + 1 + 1 + 8);
+    var v = new DataView(buf), o = 0;
+    v.setUint8(o, C_JOIN); o += 1;
+    v.setUint8(o, nb.length); o += 1;
+    new Uint8Array(buf, o).set(nb); o += nb.length;
+    v.setUint32(o, p ? Math.max(0, p.scoreVal | 0) : 0, true); o += 4;
+    v.setUint8(o, p ? p.level : 1); o += 1;
+    v.setUint8(o, p ? p.def.id : 0); o += 1;
+    for (var i = 0; i < 8; i++) { v.setUint8(o, p ? p.stat[i] : 0); o += 1; }
+    this.raw(buf);
     this.joined = true;
   },
 
@@ -2321,7 +2389,23 @@ var Host = {
         var bytes = new Uint8Array(v.buffer, v.byteOffset + 2, n);
         var name = '?';
         try { name = new TextDecoder().decode(bytes); } catch (e) {}
-        this.spawn(c, name);
+        var t = this.spawn(c, name);
+        /* 호스트가 바뀌어 다시 붙은 경우 - 진행 상황을 이어준다 */
+        var o = 2 + n;
+        if (t && v.byteLength >= o + 14) {
+          t.scoreVal = v.getUint32(o, true); o += 4;
+          var lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, v.getUint8(o))); o += 1;
+          var did = v.getUint8(o); o += 1;
+          for (var si = 0; si < 8; si++) t.stat[si] = Math.max(0, Math.min(MAX_STAT, v.getUint8(o + si)));
+          o += 8;
+          if (TANK_BY_ID[did]) { t.def = TANK_BY_ID[did]; World.buildBarrels(t); }
+          t.level = lv;
+          t.statsSpent = 0;
+          for (si = 0; si < 8; si++) t.statsSpent += t.stat[si];
+          t.statsAvailable = Math.max(0, calculateStatCount(lv) - t.statsSpent);
+          t.maxHealth = 0;
+          calcStats(t, true);
+        }
         break;
       }
       case C_INPUT: {
@@ -4354,9 +4438,13 @@ function boot() {
   UIEvents.onLeaveHost = function () {
     if (!Game.online) return;
     Game.online = false;
-    Snap.reset();
-    toast('호스트 연결이 끊어졌습니다');
-    beginWorld(World.player ? World.player.name : 'unnamed', World.seed, 0);
+    restoreLocalWorld();          // 점수/레벨/탱크는 그대로 두고 세계만 복구
+    toast('호스트가 나갔습니다 · 다음 사람에게 넘깁니다');
+  };
+
+  UIEvents.onHostChanged = function (who) {
+    if (!Net.active) return;
+    if (who === Net.id) toast('내가 새 호스트입니다');
   };
 
   UIEvents.onHost = function (on) {
@@ -4506,6 +4594,17 @@ function onOnlineDeath(info) {
     '<div>' + info.kills + ' kills &middot; ' + ((secs / 60) | 0) + 'm ' + (secs % 60) + 's</div>' +
     (info.killer ? '<div style="opacity:.6">killed by ' + escapeHtml(info.killer) + '</div>' : '');
   el.dead.classList.remove('hidden');
+}
+
+/** 호스트를 잃었을 때 - 내 탱크는 살려두고 주변 세계만 되살린다 */
+function restoreLocalWorld() {
+  var p = World.player;
+  Snap.reset();
+  World.tanks.length = World.shapes.length = World.projs.length = World.fx.length = 0;
+  if (p) { p.alive = true; p.dying = 0; World.tanks.push(p); }
+  World.seed = 0;
+  World.reseedShapes((Math.random() * 0x7FFFFFFF) | 0);
+  if (Net.isHost && Game.wantBots) World.ensureBots(Game.wantBots);
 }
 
 /** 내 탱크만 로컬에서 미리 움직인다 (발사/충돌은 서버가 판정) */
@@ -4671,6 +4770,8 @@ function loop(now) {
     Input.sample(Screen, Cam);
     predictSelf(dt);
     Ws.update(dt);
+    Net.update(dt);        // 방 유지 - 호스트가 바뀌면 알아야 한다
+    Rtc.update(dt);        // 역할 전환 / 재연결
     Snap.interpolate(now);
     var op = World.player;
     if (op) Cam.update(op.x, op.y, op.def.ff, op.level, Screen, false);
