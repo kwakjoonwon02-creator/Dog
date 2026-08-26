@@ -15,7 +15,16 @@ const srv = spawn('node', ['server/index.js'], {
   stdio: ['ignore', 'pipe', 'pipe']
 });
 srv.stderr.on('data', d => console.log('SRV ERR', d.toString().trim()));
-await new Promise(r => setTimeout(r, 1500));
+
+/* 고정 대기 대신 실제로 뜰 때까지 기다린다 */
+for (let i = 0; i < 40; i++) {
+  await new Promise(r => setTimeout(r, 250));
+  try {
+    const r = await fetch(`http://127.0.0.1:${PORT}/health`);
+    if (r.ok) break;
+  } catch (e) { /* 아직 안 떴다 */ }
+  if (i === 39) { console.log('서버가 뜨지 않았습니다'); process.exit(1); }
+}
 
 const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium' });
 const ctx = await browser.newContext({ viewport: { width: 1000, height: 750 } });

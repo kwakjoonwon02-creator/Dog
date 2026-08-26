@@ -281,6 +281,18 @@ function wireSettings() {
   };
   $('fpsSel').onchange = function () { Settings.fps = this.value === '1'; el.perf.style.display = Settings.fps ? '' : 'none'; saveSettings(); };
   $('closeSet').onclick = function () { el.settings.classList.add('hidden'); };
+  $('diagBtn').onclick = function () {
+    var box = $('diagOut');
+    box.classList.remove('hidden');
+    box.textContent = Rtc.report();
+    clearInterval(diagTimer);
+    diagTimer = setInterval(function () {
+      if (box.classList.contains('hidden') || el.settings.classList.contains('hidden')) {
+        clearInterval(diagTimer); return;
+      }
+      box.textContent = Rtc.report();
+    }, 1000);
+  };
 }
 
 function toggleFullscreen() {
@@ -422,6 +434,7 @@ function onPlayerDead(p) {
 }
 
 /* ------------------------------------------------------------ HUD */
+var diagTimer = 0;
 var hudT = 0;
 function hud(now, dt) {
   var p = World.player;

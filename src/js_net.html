@@ -56,7 +56,6 @@ var Net = {
     this.sinceServer = 0;
     this.peers = Object.create(null);
     this.lastSeq = Object.create(null);
-    this.lastSig = Object.create(null);
     this.wantBots = (opts && opts.bots) || 0;
     this.joinCb = cb;
     Rtc.reset();
@@ -151,7 +150,7 @@ var Net = {
       e: this.outEvents.slice(-14),
       h: role === 'down' ? HOLD_MS : 0,
       since: this.sinceServer,
-      g: Rtc.outSig.slice(-20)          // WebRTC 연결 협상용
+      g: Rtc.outbox()                   // WebRTC 연결 협상 (붙을 때까지 매번 통째로)
     };
     if (this.isHost && this.wantBots) {
       var bots = [], ts = World.tanks;
@@ -213,17 +212,10 @@ var Net = {
     for (var k in this.peers) if (!seen[k]) this.dropPeer(k);
   },
 
-  /** 상대가 보낸 WebRTC 협상 메시지를 넘긴다 (내 앞으로 온 것만, 한 번씩만) */
+  /** 상대가 보낸 WebRTC 협상 묶음을 넘긴다. 같은 것을 여러 번 받아도 안전하다. */
   takeSignals: function (from, list) {
     if (!list || !list.length) return;
-    var last = this.lastSig[from] || 0, max = last;
-    for (var i = 0; i < list.length; i++) {
-      var m = list[i];
-      if (!m || m.q <= last) continue;
-      if (m.q > max) max = m.q;
-      Rtc.onSignal(from, m);
-    }
-    this.lastSig[from] = max;
+    for (var i = 0; i < list.length; i++) Rtc.onBundle(from, list[i]);
   },
 
   applyPeer: function (netId, s, ageMs, isBot) {
@@ -255,7 +247,6 @@ var Net = {
     }
     delete this.peers[netId];
     delete this.lastSeq[netId];
-    delete this.lastSig[netId];
   },
 
   applyEvents: function (netId, evs) {

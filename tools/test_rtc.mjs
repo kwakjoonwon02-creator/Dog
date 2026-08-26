@@ -21,6 +21,8 @@ const mk = async (name) => {
   p.on('console', m => { if (m.type() === 'error') errs.push(name + ' C: ' + m.text()); });
   await p.goto('file://' + process.cwd() + '/dist/game.html');
   await p.waitForTimeout(300);
+  /* Apps Script 실제 왕복(400~1500ms)을 흉내낸다. 예전 시그널링은 여기서 실패했다. */
+  await p.evaluate(() => { LocalTransport.latency = 600; });
   await p.fill('#nameInput', name);
   await p.selectOption('#botSel', '0');
   await p.click('#playBtn');
@@ -75,6 +77,12 @@ ok('상대 위치가 직통으로 따라옴 (오차 <150)',
 
 // 직통이 붙으면 Apps Script 폴링이 느려져야 한다 (할당량 절약)
 ok('직통 성립 후 Apps Script 요청 간격이 늘어남', both[0].minGap > 500, both[0].minGap);
+
+/* 진단 리포트 */
+const rep = await a.evaluate(() => Rtc.report());
+ok('진단 리포트 생성', rep.includes('직통 연결') && rep.includes('--- 해석 ---'));
+ok('진단이 정상으로 판정', rep.includes('정상입니다'), rep.split('--- 해석 ---')[1].trim().slice(0, 60));
+console.log('\n--- 진단 리포트 예시 ---\n' + rep.split('\n').slice(0, 14).join('\n'));
 
 ok('브라우저 오류 없음', errs.length === 0, errs.slice(0, 4));
 await browser.close();

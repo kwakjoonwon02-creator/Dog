@@ -20,14 +20,19 @@ var RTC_ICE = [
 
 var RTC_SEND_HZ = 25;      // 상태 전송 주기
 var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 죽은 연결로 본다
-var RTC_TIMEOUT = 12000;   // 연결 시도 제한
+var RTC_TIMEOUT = 25000;   // 연결 시도 제한 (Apps Script 중계가 느려서 넉넉히)
+
+/** "candidate:... typ host" 에서 종류만 뽑는다 */
+function candType(str) {
+  var m = /(^| )typ +(\w+)/.exec(str || '');
+  return m ? m[2] : '?';
+}
 
 var Rtc = {
   enabled: true,
   supported: (typeof RTCPeerConnection !== 'undefined'),
   links: Object.create(null),     // netId -> link
-  outSig: [],                     // Apps Script 로 실어 보낼 시그널
-  sigSeq: 0,
+  sig: Object.create(null),       // netId -> {d: 설명, c: [후보...]}  (재전송 가능한 상태)
   sendAt: 0,
   open: 0, trying: 0, failed: 0,
   bestRtt: 0,
@@ -35,7 +40,7 @@ var Rtc = {
   reset: function () {
     for (var k in this.links) this.drop(k);
     this.links = Object.create(null);
-    this.outSig.length = 0;
+    this.sig = Object.create(null);
     this.open = this.trying = this.failed = 0;
   },
 
@@ -56,18 +61,27 @@ var Rtc = {
     var link = {
       id: peerId, pc: pc, dc: null, open: false, initiator: initiator,
       startedAt: performance.now(), lastMsg: 0, rtt: 0, lastPing: 0,
-      remoteSet: false, pendingCand: [], bytes: 0
+      remoteSet: false, pendingCand: [], bytes: 0,
+      appliedSdp: '', seenCand: Object.create(null),
+      myCandTypes: Object.create(null), theirCandTypes: Object.create(null),
+      sentCands: 0, gotCands: 0, note: ''
     };
     this.links[peerId] = link;
     this.trying++;
 
     pc.onicecandidate = function (e) {
-      if (e.candidate) self.signal(peerId, 'c', e.candidate.toJSON ? e.candidate.toJSON() : e.candidate);
+      if (!e.candidate) return;
+      var c = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
+      link.myCandTypes[candType(c.candidate)] = 1;
+      link.sentCands++;
+      self.putCand(peerId, c);
     };
     pc.onconnectionstatechange = function () {
       var st = pc.connectionState;
+      link.note = st;
       if (st === 'failed' || st === 'closed') self.drop(peerId, true);
     };
+    pc.oniceconnectionstatechange = function () { link.ice = pc.iceConnectionState; };
 
     if (initiator) {
       var dc = pc.createDataChannel('game', { ordered: false, maxRetransmits: 0 });
@@ -75,7 +89,7 @@ var Rtc = {
       pc.createOffer().then(function (o) {
         return pc.setLocalDescription(o);
       }).then(function () {
-        self.signal(peerId, 'o', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+        self.putDesc(peerId, { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
       }).catch(function () { self.drop(peerId, true); });
     } else {
       pc.ondatachannel = function (e) { self.wire(link, e.channel); };
@@ -108,47 +122,76 @@ var Rtc = {
     try { if (link.dc) link.dc.close(); } catch (e) {}
     try { link.pc.close(); } catch (e) {}
     delete this.links[peerId];
+    delete this.sig[peerId];
     UIEvents.onRtc && UIEvents.onRtc();
   },
 
-  /* --------------------------------------------------- 시그널 (Apps Script) */
-  signal: function (to, t, data) {
-    this.outSig.push({ q: ++this.sigSeq, to: to, t: t, d: data });
-    if (this.outSig.length > 40) this.outSig.shift();
+  /* --------------------------------------------------- 시그널 (Apps Script)
+     Apps Script 경유는 느리고 유실될 수 있어서, 시그널을 "이벤트 스트림"이 아니라
+     "다시 보내도 되는 상태"로 들고 있는다. 연결될 때까지 매번 통째로 보낸다.       */
+  putDesc: function (peerId, desc) {
+    var b = this.sig[peerId] || (this.sig[peerId] = { c: [] });
+    b.d = desc;
+  },
+  putCand: function (peerId, cand) {
+    var b = this.sig[peerId] || (this.sig[peerId] = { c: [] });
+    b.c.push(cand);
+    if (b.c.length > 24) b.c.shift();
+  },
+  /** Net 이 payload 에 실을 묶음 (아직 안 붙은 상대 것만) */
+  outbox: function () {
+    var out = [];
+    for (var id in this.sig) {
+      var l = this.links[id];
+      if (l && l.open) continue;                 // 붙었으면 그만 보낸다
+      var b = this.sig[id];
+      if (!b.d && !b.c.length) continue;
+      out.push({ to: id, d: b.d, c: b.c });
+    }
+    return out;
   },
 
-  /** Net 이 받은 시그널을 넘겨준다 */
-  onSignal: function (from, msg) {
-    if (!this.enabled || !this.supported) return;
-    if (msg.to !== Net.id) return;
+  /** 상대가 보낸 묶음을 적용한다. 같은 것을 여러 번 받아도 안전하다. */
+  onBundle: function (from, b) {
+    if (!this.enabled || !this.supported || !b || b.to !== Net.id) return;
+    var self = this;
     var link = this.links[from];
 
-    if (msg.t === 'o') {
-      if (!link) link = this.create(from, false);
-      if (!link) return;
-      var pc = link.pc, self = this;
-      pc.setRemoteDescription(msg.d).then(function () {
-        link.remoteSet = true;
-        self.flushCand(link);
-        return pc.createAnswer();
-      }).then(function (a) {
-        return pc.setLocalDescription(a);
-      }).then(function () {
-        self.signal(from, 'a', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
-      }).catch(function () { self.drop(from, true); });
+    if (b.d && b.d.type === 'offer' && !link) link = this.create(from, false);
+    if (!link) return;
 
-    } else if (msg.t === 'a') {
-      if (!link) return;
-      var s2 = this;
-      link.pc.setRemoteDescription(msg.d).then(function () {
-        link.remoteSet = true;
-        s2.flushCand(link);
-      }).catch(function () { s2.drop(from, true); });
+    /* 설명(offer/answer)은 처음 본 것만 적용 */
+    if (b.d && b.d.sdp && link.appliedSdp !== b.d.sdp) {
+      var wantOffer = (b.d.type === 'offer' && !link.initiator);
+      var wantAnswer = (b.d.type === 'answer' && link.initiator);
+      if (wantOffer || wantAnswer) {
+        link.appliedSdp = b.d.sdp;
+        var pc = link.pc;
+        pc.setRemoteDescription(b.d).then(function () {
+          link.remoteSet = true;
+          self.flushCand(link);
+          if (!wantOffer) return null;
+          return pc.createAnswer().then(function (a) {
+            return pc.setLocalDescription(a);
+          }).then(function () {
+            self.putDesc(from, { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+          });
+        }).catch(function (e) { link.note = 'sdp: ' + e.message; });
+      }
+    }
 
-    } else if (msg.t === 'c') {
-      if (!link) return;
-      if (!link.remoteSet) { link.pendingCand.push(msg.d); return; }
-      try { link.pc.addIceCandidate(msg.d); } catch (e) {}
+    /* 후보는 처음 본 것만 추가 */
+    if (b.c) {
+      for (var i = 0; i < b.c.length; i++) {
+        var c = b.c[i];
+        if (!c || !c.candidate) continue;
+        if (link.seenCand[c.candidate]) continue;
+        link.seenCand[c.candidate] = 1;
+        link.gotCands++;
+        link.theirCandTypes[candType(c.candidate)] = 1;
+        if (!link.remoteSet) { link.pendingCand.push(c); continue; }
+        try { link.pc.addIceCandidate(c); } catch (e) {}
+      }
     }
   },
 
@@ -232,6 +275,55 @@ var Rtc = {
   isLive: function (peerId) {
     var l = this.links[peerId];
     return !!(l && l.open && performance.now() - l.lastMsg < RTC_STALE_MS);
+  },
+
+  /** 진단 리포트 - 어디서 막혔는지 사람이 읽을 수 있게 */
+  report: function () {
+    var L = [];
+    L.push('WebRTC 지원      : ' + (this.supported ? '예' : '아니오'));
+    L.push('공용 방 인원     : ' + Net.peerCount + '명' +
+           (Net.peerCount < 2 ? '  ← 혼자면 직통이 생길 수 없습니다' : ''));
+    L.push('Apps Script 왕복 : ' + Math.round(Net.rtt) + 'ms' +
+           (Net.errors ? '  (오류 ' + Net.errors + '회)' : ''));
+    L.push('직통 연결        : ' + this.open + '명 성립 / ' + this.trying + '명 시도 중 / ' +
+           this.failed + '회 실패');
+    L.push('');
+    var any = false;
+    for (var id in this.links) {
+      any = true;
+      var l = this.links[id];
+      L.push('상대 ' + id);
+      L.push('  상태        : ' + (l.open ? '직통 연결됨 (' + Math.round(l.rtt) + 'ms)'
+                                          : (l.note || l.ice || '협상 중')));
+      L.push('  역할        : ' + (l.initiator ? '제안(offer)' : '응답(answer)'));
+      L.push('  내 주소후보 : ' + (Object.keys(l.myCandTypes).join(', ') || '아직 없음') +
+             ' (' + l.sentCands + '개)');
+      L.push('  상대 후보   : ' + (Object.keys(l.theirCandTypes).join(', ') || '아직 없음') +
+             ' (' + l.gotCands + '개)');
+      L.push('  상대 설명   : ' + (l.appliedSdp ? '받음' : '아직 못 받음'));
+      L.push('  경과        : ' + Math.round((performance.now() - l.startedAt) / 100) / 10 + '초');
+      L.push('');
+    }
+    if (!any) L.push('아직 연결을 시도한 상대가 없습니다.');
+
+    L.push('--- 해석 ---');
+    if (!this.supported) L.push('브라우저가 WebRTC 를 지원하지 않습니다.');
+    else if (Net.peerCount < 2) L.push('같은 주소로 다른 사람이 들어와야 직통이 생깁니다.');
+    else if (this.open) L.push('정상입니다. 직통으로 통신 중입니다.');
+    else {
+      var haveMine = false, haveTheirs = false, haveDesc = false;
+      for (var k in this.links) {
+        if (this.links[k].sentCands) haveMine = true;
+        if (this.links[k].gotCands) haveTheirs = true;
+        if (this.links[k].appliedSdp) haveDesc = true;
+      }
+      if (!haveDesc) L.push('상대의 연결 설명이 안 옵니다. Apps Script 중계가 느리거나 막혔습니다.');
+      else if (!haveMine) L.push('내 주소 후보가 안 만들어집니다. STUN(stun.l.google.com) 이 막혔을 수 있습니다.');
+      else if (!haveTheirs) L.push('상대 주소 후보가 안 옵니다. 상대 쪽에서 막혔을 가능성이 큽니다.');
+      else L.push('후보는 서로 받았는데 연결이 안 됩니다. 공유기 단말 격리(AP isolation) 이거나');
+      if (haveMine && haveTheirs) L.push('서로 다른 망이라 UDP 직통이 차단된 경우입니다.');
+    }
+    return L.join('\n');
   },
 
   status: function () {
