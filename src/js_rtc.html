@@ -376,6 +376,66 @@ var Rtc = {
     return !!(l && l.open && performance.now() - l.lastMsg < RTC_STALE_MS);
   },
 
+  /**
+   * 상대 없이 혼자 하는 네트워크 점검.
+   * 임시 연결을 하나 만들어 어떤 주소 후보가 나오는지만 본다.
+   *   host  = 내 로컬 주소            (없으면 브라우저가 막은 것)
+   *   srflx = 공인 주소 (STUN 성공)   (없으면 STUN 이 막힘)
+   *   relay = 중계 주소 (TURN 성공)   (없으면 TURN 이 막히거나 죽음)
+   */
+  selfTest: function (cb) {
+    if (!this.supported) { cb('WebRTC 를 지원하지 않는 브라우저입니다.'); return; }
+    var pc;
+    try { pc = new RTCPeerConnection({ iceServers: iceServers(), iceTransportPolicy: 'all' }); }
+    catch (e) { cb('연결을 만들 수 없습니다: ' + e.message); return; }
+
+    var found = { host: '', srflx: '', relay: '' }, done = false, t0 = performance.now();
+    var finish = function () {
+      if (done) return;
+      done = true;
+      try { pc.close(); } catch (e) {}
+      var L = [];
+      L.push('=== 네트워크 점검 ===');
+      L.push('걸린 시간   : ' + Math.round((performance.now() - t0) / 100) / 10 + '초');
+      L.push('내 주소     : ' + (found.host || '없음') +
+             (isMdns('typ host ' + found.host) || /\.local/.test(found.host) ? '  (브라우저가 감춤)' : ''));
+      L.push('공인 주소   : ' + (found.srflx || '없음  ← STUN 이 막혔습니다'));
+      L.push('중계 주소   : ' + (found.relay || '없음  ← TURN 이 막혔거나 응답하지 않습니다'));
+      L.push('');
+      L.push('--- 해석 ---');
+      if (!found.host && !found.srflx && !found.relay) {
+        L.push('아무 주소도 못 얻었습니다. 네트워크가 완전히 막혀 있습니다.');
+      } else if (found.relay) {
+        L.push('중계까지 됩니다. 다른 망에 있는 사람과도 붙을 수 있습니다.');
+      } else if (found.srflx) {
+        L.push('공인 주소는 얻었지만 중계가 안 됩니다.');
+        L.push('같은 망이면 대개 붙고, 다른 망이면 공유기에 따라 실패할 수 있습니다.');
+        L.push('설정에서 직접 띄운 TURN 주소를 넣으면 확실해집니다 (deploy/turn.md).');
+      } else if (found.host) {
+        L.push('로컬 주소만 얻었습니다. STUN 이 막혀 있어 같은 망끼리만 가능합니다.');
+        if (/\.local/.test(found.host)) {
+          L.push('게다가 브라우저가 로컬 주소를 .local 이름으로 감췄습니다.');
+          L.push('공유기가 멀티캐스트를 막으면 이 이름이 안 풀려서 같은 망이어도 실패합니다.');
+        }
+      }
+      cb(L.join('\n'));
+    };
+
+    pc.onicecandidate = function (e) {
+      if (!e.candidate) { finish(); return; }
+      var c = e.candidate.candidate;
+      var t = candType(c);
+      if (found[t] === '') found[t] = candAddr(c) + ':' + (c.split(' ')[5] || '');
+      if (found.host && found.srflx && found.relay) finish();
+    };
+    try {
+      pc.createDataChannel('probe');
+      pc.createOffer().then(function (o) { return pc.setLocalDescription(o); })
+        .catch(function (e) { cb('제안을 만들지 못했습니다: ' + e.message); done = true; });
+    } catch (e) { cb('점검 실패: ' + e.message); return; }
+    setTimeout(finish, 9000);
+  },
+
   /** 진단 리포트 - 어디서 막혔는지 사람이 읽을 수 있게 */
   report: function () {
     var L = [];

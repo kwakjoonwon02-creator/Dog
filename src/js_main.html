@@ -335,9 +335,29 @@ function wireSettings() {
   $('turnSel').value = Settings.useTurn ? '1' : '0';
   $('turnSel').onchange = function () { Settings.useTurn = this.value === '1'; saveSettings(); };
 
+  $('netTestBtn').onclick = function () {
+    var box = $('diagOut');
+    box.classList.remove('hidden');
+    $('copyDiagBtn').classList.remove('hidden');
+    clearInterval(diagTimer);
+    box.textContent = '점검 중… (최대 9초)';
+    Rtc.selfTest(function (text) {
+      box.textContent = text + '\n\n버전 ' + (window.BUILD_VER || '?');
+    });
+  };
+
+  $('copyDiagBtn').onclick = function () {
+    var text = $('diagOut').textContent;
+    var done = function () { toast('복사했습니다'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+    } else fallbackCopy(text, done);
+  };
+
   $('diagBtn').onclick = function () {
     var box = $('diagOut');
     box.classList.remove('hidden');
+    $('copyDiagBtn').classList.remove('hidden');
     box.textContent = Rtc.report();
     clearInterval(diagTimer);
     diagTimer = setInterval(function () {
@@ -497,6 +517,18 @@ function onPlayerDead(p) {
 
 /* ------------------------------------------------------------ HUD */
 var diagTimer = 0;
+
+/** clipboard API 가 막힌 환경(오래된 사파리 등)용 */
+function fallbackCopy(text, done) {
+  var ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); done(); } catch (e) { toast('복사가 안 됩니다 · 길게 눌러 선택하세요'); }
+  document.body.removeChild(ta);
+}
 var hudT = 0;
 function hud(now, dt) {
   var p = World.player;
