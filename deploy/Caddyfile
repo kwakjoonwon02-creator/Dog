@@ -1,0 +1,10 @@
+# VPS 에서 HTTPS + WSS 를 자동으로 잡아준다 (인증서 자동 발급).
+#   sudo apt install caddy
+#   sudo cp deploy/Caddyfile /etc/caddy/Caddyfile   (도메인만 바꿔서)
+#   sudo systemctl reload caddy
+#
+# 주의: 게임 페이지가 https 로 열리면 WebSocket 도 반드시 wss 여야 한다.
+#       (브라우저가 https 페이지에서 ws:// 연결을 막는다)
+example.com {
+	reverse_proxy 127.0.0.1:8080
+}

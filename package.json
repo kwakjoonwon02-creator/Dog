@@ -1,11 +1,12 @@
 {
   "name": "diep-arena",
   "private": true,
-  "description": "diepcustom 데이터 기반 Google Apps Script 탱크 게임",
+  "description": "diepcustom 데이터 기반 탱크 게임 - Apps Script / WebRTC / WebSocket",
   "scripts": {
     "build": "python3 tools/build_standalone.py > dist/game.html",
-    "test": "node tools/test.mjs",
-    "check": "./tools/check_js.sh src/js_*.html"
+    "server": "node server/index.js",
+    "check": "./tools/check_js.sh src/js_*.html",
+    "test": "npm run build && node tools/test.mjs && node tools/test_rtc.mjs && node tools/test_ws.mjs"
   },
   "devDependencies": { "playwright": "^1.40.0" }
 }

@@ -134,12 +134,13 @@ html, body {
 .panel h2 { font-size:23px; margin-bottom:12px; }
 .sub { font-size:11px; opacity:.5; margin:5px 0 16px; font-weight:600; }
 
-#nameInput, #roomInput {
+#nameInput, #roomInput, #wsInput {
   width:100%; padding:12px 14px; font-size:16px; border-radius:9px; border:1px solid #2b323b;
   background:#0d1115; color:#fff; text-align:center; font-family:inherit; font-weight:700;
 }
 #roomInput { padding:9px; font-size:14px; margin-top:3px; }
-#nameInput:focus, #roomInput:focus { outline:none; border-color:#00B2E1; }
+#wsInput { padding:9px; font-size:12px; margin-top:6px; }
+#nameInput:focus, #roomInput:focus, #wsInput:focus { outline:none; border-color:#00B2E1; }
 
 #roomStatus {
   margin-top:12px; font-size:12px; font-weight:700; color:#8b97a6;
@@ -148,7 +149,7 @@ html, body {
 #roomStatus b { color:#43FF91; }
 #roomStatus.off b { color:#F14E54; }
 
-.panel button#playBtn, .panel button#againBtn, .panel button#closeSet {
+.panel button#liveBtn, .panel button#againBtn, .panel button#closeSet {
   width:100%; margin-top:12px; padding:14px; font-size:17px; font-weight:800; border:none;
   border-radius:9px; background:#00B2E1; color:#04222c; cursor:pointer; font-family:inherit;
   box-shadow:0 4px 0 #0089ad;

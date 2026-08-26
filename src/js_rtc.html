@@ -1,0 +1,244 @@
+<script>
+'use strict';
+/* =========================================================================
+   WebRTC - 브라우저끼리 직접 연결
+
+   왜 이 방화벽에서 되나
+     · 연결 협상(시그널링)은 Apps Script 를 거친다   -> 허용된 경로
+     · 주소 탐색은 stun.l.google.com                 -> 구글 도메인이라 허용
+     · 실제 게임 데이터는 상대 브라우저로 직접 간다
+       - 같은 망(같은 학교/공유기) 이면 방화벽을 아예 안 거친다. 1~10ms.
+       - 다른 망이면 UDP 아웃바운드가 열려 있어야 한다. 막히면 폴백.
+
+   연결에 실패하면 그 상대만 기존 Apps Script 경로로 계속 주고받는다.
+   ========================================================================= */
+
+var RTC_ICE = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' }
+];
+
+var RTC_SEND_HZ = 25;      // 상태 전송 주기
+var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 죽은 연결로 본다
+var RTC_TIMEOUT = 12000;   // 연결 시도 제한
+
+var Rtc = {
+  enabled: true,
+  supported: (typeof RTCPeerConnection !== 'undefined'),
+  links: Object.create(null),     // netId -> link
+  outSig: [],                     // Apps Script 로 실어 보낼 시그널
+  sigSeq: 0,
+  sendAt: 0,
+  open: 0, trying: 0, failed: 0,
+  bestRtt: 0,
+
+  reset: function () {
+    for (var k in this.links) this.drop(k);
+    this.links = Object.create(null);
+    this.outSig.length = 0;
+    this.open = this.trying = this.failed = 0;
+  },
+
+  /** 상대가 보이면 연결을 시작한다. id 가 작은 쪽이 offer 를 만든다(충돌 방지). */
+  ensure: function (peerId) {
+    if (!this.enabled || !this.supported) return;
+    if (this.links[peerId]) return;
+    var initiator = Net.id < peerId;
+    this.create(peerId, initiator);
+  },
+
+  create: function (peerId, initiator) {
+    var self = this;
+    var pc;
+    try { pc = new RTCPeerConnection({ iceServers: RTC_ICE }); }
+    catch (e) { this.failed++; return null; }
+
+    var link = {
+      id: peerId, pc: pc, dc: null, open: false, initiator: initiator,
+      startedAt: performance.now(), lastMsg: 0, rtt: 0, lastPing: 0,
+      remoteSet: false, pendingCand: [], bytes: 0
+    };
+    this.links[peerId] = link;
+    this.trying++;
+
+    pc.onicecandidate = function (e) {
+      if (e.candidate) self.signal(peerId, 'c', e.candidate.toJSON ? e.candidate.toJSON() : e.candidate);
+    };
+    pc.onconnectionstatechange = function () {
+      var st = pc.connectionState;
+      if (st === 'failed' || st === 'closed') self.drop(peerId, true);
+    };
+
+    if (initiator) {
+      var dc = pc.createDataChannel('game', { ordered: false, maxRetransmits: 0 });
+      this.wire(link, dc);
+      pc.createOffer().then(function (o) {
+        return pc.setLocalDescription(o);
+      }).then(function () {
+        self.signal(peerId, 'o', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+      }).catch(function () { self.drop(peerId, true); });
+    } else {
+      pc.ondatachannel = function (e) { self.wire(link, e.channel); };
+    }
+    return link;
+  },
+
+  wire: function (link, dc) {
+    var self = this;
+    link.dc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.onopen = function () {
+      if (link.open) return;
+      link.open = true;
+      self.open++;
+      self.trying = Math.max(0, self.trying - 1);
+      link.lastMsg = performance.now();
+      UIEvents.onRtc && UIEvents.onRtc();
+    };
+    dc.onclose = function () { self.drop(link.id, true); };
+    dc.onmessage = function (e) { self.onData(link, e.data); };
+  },
+
+  drop: function (peerId, countFail) {
+    var link = this.links[peerId];
+    if (!link) return;
+    if (link.open) this.open = Math.max(0, this.open - 1);
+    else this.trying = Math.max(0, this.trying - 1);
+    if (countFail) this.failed++;
+    try { if (link.dc) link.dc.close(); } catch (e) {}
+    try { link.pc.close(); } catch (e) {}
+    delete this.links[peerId];
+    UIEvents.onRtc && UIEvents.onRtc();
+  },
+
+  /* --------------------------------------------------- 시그널 (Apps Script) */
+  signal: function (to, t, data) {
+    this.outSig.push({ q: ++this.sigSeq, to: to, t: t, d: data });
+    if (this.outSig.length > 40) this.outSig.shift();
+  },
+
+  /** Net 이 받은 시그널을 넘겨준다 */
+  onSignal: function (from, msg) {
+    if (!this.enabled || !this.supported) return;
+    if (msg.to !== Net.id) return;
+    var link = this.links[from];
+
+    if (msg.t === 'o') {
+      if (!link) link = this.create(from, false);
+      if (!link) return;
+      var pc = link.pc, self = this;
+      pc.setRemoteDescription(msg.d).then(function () {
+        link.remoteSet = true;
+        self.flushCand(link);
+        return pc.createAnswer();
+      }).then(function (a) {
+        return pc.setLocalDescription(a);
+      }).then(function () {
+        self.signal(from, 'a', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+      }).catch(function () { self.drop(from, true); });
+
+    } else if (msg.t === 'a') {
+      if (!link) return;
+      var s2 = this;
+      link.pc.setRemoteDescription(msg.d).then(function () {
+        link.remoteSet = true;
+        s2.flushCand(link);
+      }).catch(function () { s2.drop(from, true); });
+
+    } else if (msg.t === 'c') {
+      if (!link) return;
+      if (!link.remoteSet) { link.pendingCand.push(msg.d); return; }
+      try { link.pc.addIceCandidate(msg.d); } catch (e) {}
+    }
+  },
+
+  flushCand: function (link) {
+    for (var i = 0; i < link.pendingCand.length; i++) {
+      try { link.pc.addIceCandidate(link.pendingCand[i]); } catch (e) {}
+    }
+    link.pendingCand.length = 0;
+  },
+
+  /* ------------------------------------------------------------ 데이터 */
+  onData: function (link, raw) {
+    var msg;
+    try { msg = JSON.parse(raw); } catch (e) { return; }
+    link.lastMsg = performance.now();
+    link.bytes += raw.length || 0;
+
+    if (msg.p) {                                   // 핑
+      link.dc.send('{"q":' + msg.p + '}');
+      return;
+    }
+    if (msg.q !== undefined) {                     // 퐁
+      link.rtt = performance.now() - link.lastPing;
+      return;
+    }
+    if (msg.s) {
+      /* 직통이라 지연이 거의 없다. RTT 절반만 보정에 쓴다. */
+      Net.applyPeer(link.id, msg.s, link.rtt / 2, false);
+      if (msg.b) {
+        for (var i = 0; i < msg.b.length; i++) Net.applyPeer('~' + link.id + ':' + i, msg.b[i], link.rtt / 2, true);
+      }
+    }
+    if (msg.e) Net.applyEvents(link.id, msg.e);
+  },
+
+  /** 매 프레임 */
+  update: function (dt) {
+    if (!this.enabled || !this.supported) return;
+    var now = performance.now();
+
+    /* 오래 걸리거나 끊긴 연결 정리 */
+    for (var k in this.links) {
+      var l = this.links[k];
+      if (!l.open && now - l.startedAt > RTC_TIMEOUT) { this.drop(k, true); continue; }
+      if (l.open && now - l.lastMsg > RTC_STALE_MS * 6) { this.drop(k, true); continue; }
+      if (l.open && now - l.lastPing > 1000) {
+        l.lastPing = now;
+        try { l.dc.send('{"p":' + (now | 0) + '}'); } catch (e) {}
+      }
+    }
+
+    if (now - this.sendAt < 1000 / RTC_SEND_HZ) return;
+    this.sendAt = now;
+
+    var p = World.player;
+    if (!p) return;
+    var payload = { s: encodeTank(p, Net.name), e: Net.outEvents.slice(-8) };
+    if (Net.isHost && Net.wantBots) {
+      var bots = [], ts = World.tanks;
+      for (var i = 0; i < ts.length; i++) {
+        if (ts[i].isBot && ts[i].alive) {
+          var enc = encodeTank(ts[i], ts[i].name);
+          if (enc) bots.push(enc);
+        }
+      }
+      payload.b = bots;
+    }
+    var text = JSON.stringify(payload);
+
+    var best = 0;
+    for (k in this.links) {
+      var link = this.links[k];
+      if (!link.open) continue;
+      try { link.dc.send(text); } catch (e) {}
+      if (!best || link.rtt < best) best = link.rtt;
+    }
+    this.bestRtt = best;
+  },
+
+  /** 이 상대와 직통이 살아 있나 (살아 있으면 Apps Script 상태는 무시한다) */
+  isLive: function (peerId) {
+    var l = this.links[peerId];
+    return !!(l && l.open && performance.now() - l.lastMsg < RTC_STALE_MS);
+  },
+
+  status: function () {
+    if (!this.supported) return 'WebRTC 미지원';
+    if (this.open) return '직통 ' + this.open + '명 · ' + Math.round(this.bestRtt) + 'ms';
+    if (this.trying) return '직통 연결 시도 중…';
+    return '';
+  }
+};
+</script>

@@ -391,19 +391,31 @@ var Render = {
   },
 
   /* ---------------------------------------------------------- 미니맵 */
-  minimap: function (mctx, W, size) {
+  minimap: function (mctx, W, size, ws) {
     mctx.clearRect(0, 0, size, size);
     mctx.fillStyle = 'rgba(205,205,205,0.85)';
     mctx.fillRect(0, 0, size, size);
     var h = W.half, k = size / (h * 2);
-    var i, n, e;
-    for (i = 0, n = W.tanks.length; i < n; i++) {
-      e = W.tanks[i];
+    var dot = function (wx, wy, color, r) {
+      mctx.fillStyle = color;
+      mctx.beginPath();
+      mctx.arc((wx + h) * k, (wy + h) * k, r, 0, TAU);
+      mctx.fill();
+    };
+    if (ws) {
+      /* 온라인: 화면 밖 플레이어도 서버 명단으로 전부 표시한다 */
+      for (var key in ws.roster) {
+        var r = ws.roster[key];
+        if (r.id === ws.myEnt) continue;
+        dot(r.x, r.y, COLOR.EnemyTank, 2.4);
+      }
+      if (W.player && W.player.alive) dot(W.player.x, W.player.y, COLOR.Tank, 3.4);
+      return;
+    }
+    for (var i = 0, n = W.tanks.length; i < n; i++) {
+      var e = W.tanks[i];
       if (!e.alive || e.dying) continue;
-      var x = (e.x + h) * k, y = (e.y + h) * k;
-      mctx.fillStyle = e.isPlayer ? COLOR.Tank : e.color;
-      var rr = e.isPlayer ? 3.4 : 2.4;
-      mctx.beginPath(); mctx.arc(x, y, rr, 0, TAU); mctx.fill();
+      dot(e.x, e.y, e.isPlayer ? COLOR.Tank : e.color, e.isPlayer ? 3.4 : 2.4);
     }
   },
 

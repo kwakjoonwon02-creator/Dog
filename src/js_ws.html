@@ -1,0 +1,383 @@
+<script>
+'use strict';
+/* =========================================================================
+   WebSocket 실시간 모드 (server/ 의 권위 서버에 붙는다)
+
+   Apps Script 폴링과 달리 여기서는 서버가 모든 것을 판정한다 - diepcustom 과 같은 구조.
+     · 클라이언트는 입력만 보낸다
+     · 서버가 25tps 로 시뮬레이션하고 화면에 보이는 엔티티만 내려준다
+     · 클라이언트는 스냅샷 두 개를 보간해서 그린다 (60ms 뒤를 그려 끊김을 없앤다)
+     · 내 탱크만 로컬에서 미리 움직여 두고(예측) 서버 값으로 부드럽게 교정한다
+   ========================================================================= */
+
+/* 프로토콜 (server/protocol.js 와 반드시 일치) */
+var C_JOIN = 0, C_INPUT = 1, C_STAT = 2, C_TANK = 3, C_PING = 4, C_RESPAWN = 5;
+var S_WELCOME = 0, S_SNAPSHOT = 1, S_SELF = 2, S_ROSTER = 3, S_PONG = 4, S_DIED = 5;
+var K_TANK = 0, K_SHAPE = 1, K_PROJ = 2;
+var ENT_BYTES = 14;
+
+/* 색 팔레트 - server/protocol.js 의 COLOR_IDX 순서 */
+var NET_COLORS = [
+  COLOR.Tank, COLOR.EnemyTank, COLOR.EnemySquare, COLOR.EnemyTriangle,
+  COLOR.EnemyPentagon, COLOR.EnemyCrasher, COLOR.NecromancerSquare, COLOR.Shiny
+];
+
+var INTERP_MS = 60;      // 이만큼 과거를 그린다 (스냅샷 1.5개 분량)
+var SELF_CORRECT = 0.16; // 내 탱크 예측 오차를 흡수하는 시간(초)
+
+var Ws = {
+  sock: null, url: '', name: '',
+  connected: false, joined: false,
+  myId: 0, seed: 1, arenaHalf: ARENA_HALF, tps: 25,
+  rtt: 0, ping: 0, lastPing: 0, myEnt: 0,
+  serverTick: 0, lastSnapAt: 0, snapInterval: 40,
+  roster: Object.create(null),
+  onOpen: null, onClose: null, onDied: null,
+  sendAt: 0, sendHz: 30,
+  bytesIn: 0, bytesOut: 0, rateAt: 0, kbps: 0,
+
+  connect: function (url, name, cb) {
+    var self = this;
+    this.url = url; this.name = name;
+    this.close();
+    var sock;
+    try { sock = new WebSocket(url); } catch (e) { cb && cb(false, String(e)); return; }
+    sock.binaryType = 'arraybuffer';
+    this.sock = sock;
+
+    sock.onopen = function () {
+      self.connected = true;
+      self.sendJoin(name);
+      self.pingLoop();
+      cb && cb(true);
+      self.onOpen && self.onOpen();
+    };
+    sock.onmessage = function (ev) {
+      self.bytesIn += ev.data.byteLength;
+      self.handle(new DataView(ev.data));
+    };
+    sock.onerror = function () { /* onclose 에서 처리 */ };
+    sock.onclose = function (e) {
+      var was = self.connected;
+      self.connected = false; self.joined = false;
+      if (!was) cb && cb(false, '연결 실패 (' + (e.code || '?') + ')');
+      self.onClose && self.onClose(e);
+    };
+  },
+
+  close: function () {
+    if (this.sock) { try { this.sock.close(); } catch (e) {} }
+    this.sock = null; this.connected = false; this.joined = false;
+    clearTimeout(this._pingT);
+  },
+
+  /* ------------------------------------------------------------- 송신 */
+  raw: function (buf) {
+    if (!this.sock || this.sock.readyState !== 1) return;
+    this.sock.send(buf);
+    this.bytesOut += buf.byteLength;
+  },
+
+  sendJoin: function (name) {
+    var nb = new TextEncoder().encode(name.slice(0, 16));
+    var buf = new Uint8Array(2 + nb.length);
+    buf[0] = C_JOIN; buf[1] = nb.length;
+    buf.set(nb, 2);
+    this.raw(buf.buffer);
+    this.joined = true;
+  },
+
+  sendInput: function (t) {
+    if (!this.joined) return;
+    var buf = new ArrayBuffer(8), v = new DataView(buf);
+    v.setUint8(0, C_INPUT);
+    v.setInt16(1, clamp(Math.round(Input.aimX - t.x), -32000, 32000), true);
+    v.setInt16(3, clamp(Math.round(Input.aimY - t.y), -32000, 32000), true);
+    v.setUint8(5, (Input.fire ? 1 : 0) | (Input.repel ? 2 : 0) | (Input.autoSpin ? 4 : 0));
+    v.setInt8(6, Math.round(clamp(Input.moveX, -1, 1) * 100));
+    v.setInt8(7, Math.round(clamp(Input.moveY, -1, 1) * 100));
+    this.raw(buf);
+  },
+
+  sendStat: function (i) { var b = new Uint8Array([C_STAT, i]); this.raw(b.buffer); },
+  sendTank: function (id) { var b = new Uint8Array([C_TANK, id]); this.raw(b.buffer); },
+  sendRespawn: function () { var b = new Uint8Array([C_RESPAWN]); this.raw(b.buffer); },
+
+  pingLoop: function () {
+    var self = this;
+    var tick = function () {
+      if (!self.connected) return;
+      var buf = new ArrayBuffer(5), v = new DataView(buf);
+      v.setUint8(0, C_PING);
+      v.setUint32(1, (performance.now() | 0) >>> 0, true);
+      self.lastPing = performance.now();
+      self.raw(buf);
+      self._pingT = setTimeout(tick, 1000);
+    };
+    tick();
+  },
+
+  /* ------------------------------------------------------------- 수신 */
+  handle: function (v) {
+    switch (v.getUint8(0)) {
+      case S_WELCOME: {
+        this.myId = v.getUint32(1, true);
+        this.seed = v.getUint32(5, true);
+        this.arenaHalf = v.getUint32(9, true);
+        this.tps = v.getUint8(13) || 25;
+        this.snapInterval = 1000 / this.tps;
+        World.half = this.arenaHalf;
+        break;
+      }
+      case S_SNAPSHOT: Snap.apply(v); break;
+      case S_SELF: this.applySelf(v); break;
+      case S_ROSTER: this.applyRoster(v); break;
+      case S_PONG: this.rtt = performance.now() - this.lastPing; this.ping = Math.round(this.rtt); break;
+      case S_DIED: {
+        var o = 1;
+        var score = v.getUint32(o, true); o += 4;
+        var level = v.getUint16(o, true); o += 2;
+        var kills = v.getUint16(o, true); o += 2;
+        var n = v.getUint8(o); o += 1;
+        var killer = '';
+        for (var i = 0; i < n; i++) killer += String.fromCharCode(v.getUint8(o + i));
+        try { killer = decodeURIComponent(escape(killer)); } catch (e) {}
+        this.onDied && this.onDied({ score: score, level: level, kills: kills, killer: killer });
+        break;
+      }
+    }
+  },
+
+  /** 내 탱크의 권위 상태 - 예측값을 여기에 맞춘다 */
+  applySelf: function (v) {
+    var t = World.player;
+    if (!t) return;
+    var o = 1;
+    this.serverTick = v.getUint32(o, true); o += 4;
+    this.myEnt = v.getUint16(o, true); o += 2;
+    var sx = v.getFloat32(o, true); o += 4;
+    var sy = v.getFloat32(o, true); o += 4;
+    var svx = v.getFloat32(o, true); o += 4;
+    var svy = v.getFloat32(o, true); o += 4;
+    t.scoreVal = v.getUint32(o, true); o += 4;
+    t.health = v.getUint16(o, true); o += 2;
+    t.maxHealth = v.getUint16(o, true) || 1; o += 2;
+    var lvl = v.getUint8(o); o += 1;
+    var defId = v.getUint8(o); o += 1;
+    t.statsAvailable = v.getUint8(o); o += 1;
+    var changed = false;
+    for (var i = 0; i < 8; i++) { var s = v.getUint8(o + i); if (t.stat[i] !== s) { t.stat[i] = s; changed = true; } }
+    o += 8;
+    t.opacity = v.getUint8(o) / 255;
+
+    if (t.def.id !== defId && TANK_BY_ID[defId]) { t.def = TANK_BY_ID[defId]; World.buildBarrels(t); changed = true; }
+    if (t.level !== lvl || changed) { t.level = lvl; calcStats(t, false); }
+    t.alive = true; t.dying = 0;
+
+    /* 예측 오차 교정 */
+    var dx = sx - t.x, dy = sy - t.y;
+    t.vx = svx; t.vy = svy;
+    if (dx * dx + dy * dy > 700 * 700) { t.x = sx; t.y = sy; t.corrX = t.corrY = 0; t.corrT = 0; }
+    else { t.corrX = dx; t.corrY = dy; t.corrT = SELF_CORRECT; }
+  },
+
+  applyRoster: function (v) {
+    var n = v.getUint16(1, true), o = 3;
+    var next = Object.create(null);
+    for (var i = 0; i < n; i++) {
+      var id = v.getUint16(o, true); o += 2;
+      var score = v.getUint32(o, true); o += 4;
+      var level = v.getUint8(o); o += 1;
+      var def = v.getUint8(o); o += 1;
+      var rx = v.getInt16(o, true) * 4; o += 2;
+      var ry = v.getInt16(o, true) * 4; o += 2;
+      var nb = v.getUint8(o); o += 1;
+      var bytes = new Uint8Array(v.buffer, v.byteOffset + o, nb); o += nb;
+      var name = '';
+      try { name = new TextDecoder().decode(bytes); } catch (e) { name = '?'; }
+      next[id] = { id: id, name: name, score: score, level: level, def: def, x: rx, y: ry };
+    }
+    this.roster = next;
+  },
+
+  /** 매 프레임 */
+  update: function (dt) {
+    if (!this.connected) return;
+    var t = World.player;
+    if (t && t.alive) {
+      var now = performance.now();
+      if (now - this.sendAt >= 1000 / this.sendHz) { this.sendAt = now; this.sendInput(t); }
+    }
+    if (performance.now() - this.rateAt > 1000) {
+      this.kbps = Math.round((this.bytesIn + this.bytesOut) / 1024);
+      this.bytesIn = this.bytesOut = 0;
+      this.rateAt = performance.now();
+    }
+  }
+};
+
+/* =========================================================================
+   스냅샷 -> 화면
+   서버가 준 엔티티를 World 배열에 그대로 채워 기존 렌더러가 쓰게 한다.
+   두 스냅샷 사이를 보간하므로 25tps 로 받아도 화면은 부드럽다.
+   ========================================================================= */
+var Snap = {
+  map: new Map(),
+  prevAt: 0, nextAt: 0,
+  _rec: { id: 0, kind: 0, sides: 0, flags: 0, sub: 0, x: 0, y: 0, angle: 0, r: 0, color: 0, health: 0 },
+
+  reset: function () {
+    this.map.forEach(function (e) { release(e); });
+    this.map.clear();
+    World.tanks.length = World.shapes.length = World.projs.length = 0;
+  },
+
+  apply: function (v) {
+    var tick = v.getUint32(1, true);
+    var count = v.getUint16(5, true);
+    var o = 7, rec = this._rec;
+    var now = performance.now();
+    this.prevAt = this.nextAt;
+    this.nextAt = now;
+
+    var seen = this._seen || (this._seen = new Set());
+    seen.clear();
+
+    for (var i = 0; i < count; i++) {
+      o = readRec(v, o, rec);
+      /* 색 0 = 이 스냅샷을 받는 본인. 내 탱크는 로컬 예측본으로 그린다 */
+      if (rec.kind === K_TANK && rec.color === 0) continue;
+      seen.add(rec.id);
+      var e = this.map.get(rec.id);
+      if (!e) { e = this.spawn(rec); this.map.set(rec.id, e); }
+      /* 이전 위치를 밀어두고 새 목표를 넣는다 */
+      e.sx = e.tx; e.sy = e.ty; e.sa = e.ta;
+      e.tx = rec.x; e.ty = rec.y; e.ta = rec.angle;
+      if (e.sx === undefined) { e.sx = e.tx; e.sy = e.ty; e.sa = e.ta; }
+      e.r = rec.r;
+      e.sides = rec.sides;
+      e.color = NET_COLORS[rec.color] || COLOR.EnemyTank;
+      e.health = rec.health; e.maxHealth = 255;
+      e.dying = (rec.flags & 1) ? 0.5 : 0;
+      if (rec.kind === K_TANK) {
+        e.opacity = (rec.flags & 2) ? 0.45 : 1;
+        var d = TANK_BY_ID[rec.sub];
+        if (d && e.def !== d) { e.def = d; applyAddons(e); }
+        e.scaleFactor = e.r / BASE_SIZE;
+        var info = Ws.roster[rec.id];
+        if (info) { e.name = info.name; e.scoreVal = info.score; e.level = info.level; }
+        e.isPlayer = (rec.color === 0);
+      } else if (rec.kind === K_PROJ) {
+        e.isStar = !!(rec.flags & 2);
+      }
+    }
+
+    /* 사라진 것 정리 */
+    var self = this;
+    this.map.forEach(function (e, id) {
+      if (!seen.has(id)) { self.map.delete(id); release(e); }
+    });
+
+    /* 렌더러가 쓰는 배열을 다시 채운다 */
+    var T = World.tanks, S = World.shapes, Pj = World.projs;
+    T.length = S.length = Pj.length = 0;
+    this.map.forEach(function (e) {
+      if (e.type === T_TANK) T.push(e); else if (e.type === T_SHAPE) S.push(e); else Pj.push(e);
+    });
+    if (World.player && World.player.alive) T.push(World.player);
+  },
+
+  spawn: function (rec) {
+    var e = alloc();
+    e.type = rec.kind === K_TANK ? T_TANK : (rec.kind === K_SHAPE ? T_SHAPE : T_PROJ);
+    e.sub = rec.kind === K_PROJ ? rec.sub : 0;
+    e.x = e.px = rec.x; e.y = e.py = rec.y; e.angle = rec.angle;
+    e.tx = rec.x; e.ty = rec.y; e.ta = rec.angle;
+    e.sx = rec.x; e.sy = rec.y; e.sa = rec.angle;
+    e.isNet = true;
+    if (e.type === T_TANK) {
+      e.def = TANK_BY_ID[rec.sub] || TANK_ROOT;
+      e.stat = new Int8Array(STAT_COUNT);
+      e.bar = [];
+      applyAddons(e);
+    } else if (e.type === T_PROJ) {
+      if (rec.sub === P_ROCKET) e.subBarrels = [{ def: ROCKET_BARREL }];
+      else if (rec.sub === P_SKIMMER) {
+        var s2 = { a: PI, o: 0, s: SKIMMER_BARREL.s, w: SKIMMER_BARREL.w, tz: 0, bu: SKIMMER_BARREL.bu };
+        e.subBarrels = [{ def: SKIMMER_BARREL }, { def: s2 }];
+      }
+      e.rocketScale = rec.r / 50;
+    }
+    return e;
+  },
+
+  /** 두 스냅샷 사이를 보간한다 */
+  interpolate: function (nowMs) {
+    var span = this.nextAt - this.prevAt;
+    if (span <= 0) span = Ws.snapInterval;
+    var a = (nowMs - INTERP_MS - this.prevAt) / span;
+    a = a < 0 ? 0 : (a > 1.6 ? 1.6 : a);
+    this.map.forEach(function (e) {
+      e.px = e.x; e.py = e.y;
+      e.x = e.sx + (e.tx - e.sx) * a;
+      e.y = e.sy + (e.ty - e.sy) * a;
+      e.angle = e.sa + angDiff(e.sa, e.ta) * (a > 1 ? 1 : a);
+      if (e.type === T_TANK && e.guards) {
+        for (var i = 0; i < e.guards.length; i++) e.guards[i].angle += e.guards[i].rate * 0.4;
+      }
+      if (e.type === T_TANK && e.turrets) {
+        for (var k = 0; k < e.turrets.length; k++) {
+          var tu = e.turrets[k];
+          if (tu.isRing) {
+            tu.base += PASSIVE_ROTATION * 0.4;
+            var rad = e.r * AUTO_TURRET_ROT_OFFSET;
+            tu.px = Math.cos(tu.base) * rad; tu.py = Math.sin(tu.base) * rad;
+            tu.angle = tu.base;
+          } else { tu.px = tu.py = 0; tu.angle = e.angle; }
+        }
+      }
+    });
+  }
+};
+
+function readRec(v, o, out) {
+  out.id = v.getUint16(o, true); o += 2;
+  var packed = v.getUint8(o); o += 1;
+  out.kind = packed & 3;
+  out.sides = (packed >> 2) & 7;
+  out.flags = (packed >> 5) & 7;
+  out.sub = v.getUint8(o); o += 1;
+  out.x = v.getInt16(o, true) * 4; o += 2;
+  out.y = v.getInt16(o, true) * 4; o += 2;
+  out.angle = v.getInt16(o, true) / 5000; o += 2;
+  out.r = v.getUint16(o, true) / 4; o += 2;
+  out.color = v.getUint8(o); o += 1;
+  out.health = v.getUint8(o); o += 1;
+  return o;
+}
+
+/** 포신 상태 없이 부가장치(가드/터렛/판)만 세팅한다 - 렌더 전용 */
+function applyAddons(t) {
+  t.guards = null; t.turrets = null; t.plate = null;
+  var names = [t.def.pre, t.def.post];
+  for (var k = 0; k < 2; k++) {
+    var a = ADDONS[names[k]];
+    if (!a) continue;
+    if (a.guards) {
+      t.guards = t.guards || [];
+      for (var i = 0; i < a.guards.length; i++) {
+        t.guards.push({ sides: a.guards[i][0], ratio: a.guards[i][1], angle: a.guards[i][2], rate: a.guards[i][3] });
+      }
+    }
+    var cnt = a.turrets || a.turretsRing || 0;
+    if (cnt) {
+      t.turrets = t.turrets || [];
+      for (i = 0; i < cnt; i++) {
+        t.turrets.push(newTurret(a.turretsRing ? TAU * (i / cnt) : 0,
+                                 a.turretsRing ? AUTO_TURRET_MINI : AUTO_TURRET, !!a.turretsRing));
+      }
+    }
+    if (a.plate) t.plate = a.plate;
+  }
+}
+</script>

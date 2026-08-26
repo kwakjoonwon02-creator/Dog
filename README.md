@@ -7,6 +7,31 @@
 * 탱크 48종 · 부가장치 · 도형 · 봇 · 스탯/진화 트리
 * 아이패드 4:3 비율 고정 + 터치 조작
 * **공용 방 1개** — 배포한 주소를 연 사람은 모두 같은 경기장에 들어갑니다
+* 멀티 경로 3가지 — 환경에 맞는 것이 자동으로 쓰입니다 (아래 표)
+
+## 멀티플레이 경로
+
+| 경로 | 지연 | 필요한 것 | 언제 쓰나 |
+|---|---|---|---|
+| **WebRTC 직통** | **1~10ms** (같은 망)<br>20~80ms (다른 망) | 없음 (Apps Script 만) | 기본. 공용 방에 들어가면 자동으로 시도합니다 |
+| **WebSocket 서버** | 20~50ms | VPS 또는 Cloud Run | 서버를 띄울 수 있을 때. 서버가 판정하는 정식 구조 |
+| **Apps Script 폴링** | 400~1500ms | 없음 | 위 둘이 다 막혔을 때의 폴백 |
+
+### WebRTC 직통이 방화벽 안에서 되는 이유
+
+구글 도메인만 허용하는 망에서도 다음이 전부 통과합니다.
+
+* 연결 협상(시그널링) → **Apps Script** 를 거칩니다
+* 주소 탐색(STUN) → `stun.l.google.com` — **구글 도메인**입니다
+* 실제 게임 데이터 → **상대 브라우저로 직접** 갑니다
+
+마지막이 핵심인데, **같은 학교/회사 망에 있는 사람끼리라면 트래픽이 공유기 안에서만
+오가므로 방화벽을 아예 거치지 않습니다.** 그래서 1~10ms 가 나옵니다 — 서버를 두는 것보다
+빠릅니다. 다른 망에 있으면 UDP 아웃바운드가 열려 있어야 하고, 막히면 그 상대만
+Apps Script 폴링으로 자동 폴백합니다.
+
+직통이 붙으면 Apps Script 요청 간격이 40ms → 1200ms 로 늘어나 할당량도 아낍니다.
+HUD 왼쪽 위에 `직통 N명 · Nms` 로 표시됩니다.
 
 ---
 
@@ -23,7 +48,10 @@
    | `index` | HTML | `src/index.html` |
    | `styles` | HTML | `src/styles.html` |
    | `js_data` | HTML | `src/js_data.html` |
-   | `js_engine` | HTML | `src/js_engine.html` |
+   | `js_core` | HTML | `src/js_core.html` |
+   | `js_client` | HTML | `src/js_client.html` |
+   | `js_rtc` | HTML | `src/js_rtc.html` |
+   | `js_ws` | HTML | `src/js_ws.html` |
    | `js_net` | HTML | `src/js_net.html` |
    | `js_world` | HTML | `src/js_world.html` |
    | `js_render` | HTML | `src/js_render.html` |
@@ -68,7 +96,38 @@ clasp deploy
 
 ---
 
-## 3. 공용 방
+## 3. 실시간 서버 (VPS / Cloud Run)
+
+`server/` 는 diepcustom 과 같은 **권위 서버**입니다. 25tps 로 모든 물리/피해/점수를
+판정하고 클라이언트에는 화면에 보이는 것만 내려줍니다. 게임 페이지도 이 서버가 직접
+주므로 Apps Script 없이 주소 하나로 끝납니다.
+
+```bash
+cd server && npm install
+node index.js                 # http://localhost:8080
+```
+
+환경변수: `PORT`(8080) `BOTS`(8) `SHAPES`(1000) `MAX_PLAYERS`(50)
+
+| 배포 방법 | 파일 |
+|---|---|
+| Docker | `Dockerfile` |
+| VPS + systemd | `deploy/diep-arena.service` |
+| VPS + HTTPS 자동 | `deploy/Caddyfile` |
+| VPS + nginx | `deploy/nginx.conf` |
+| **Cloud Run** | **`deploy/cloudrun.md`** |
+
+> **방화벽이 구글 도메인만 허용한다면 Cloud Run 을 쓰세요.**
+> 주소가 `*.run.app` 이라 구글 도메인이고 [WebSocket 을 기본 지원](https://cloud.google.com/run/docs/triggering/websockets)합니다.
+> `--timeout 3600 --min-instances 1 --max-instances 1` 이 필수입니다 (이유는 `deploy/cloudrun.md`).
+
+서버는 클라이언트와 **똑같은 시뮬레이션 코드**를 씁니다. `src/js_data.html`,
+`js_core.html`, `js_world.html` 세 파일은 DOM 을 참조하지 않아 `server/shared.js` 가
+`<script>` 태그만 벗겨 Node 에서 그대로 실행합니다. 물리/피해 공식이 갈라질 수 없습니다.
+
+---
+
+## 4. 공용 방
 
 방은 **`public` 하나뿐**입니다 (`Code.gs` 의 `PUBLIC_ROOM`). 시작 화면에서
 `공용 방 입장`을 누르면 바로 들어가고, 들어가기 전에 현재 접속 인원이 표시됩니다.
@@ -82,7 +141,7 @@ clasp deploy
 
 ---
 
-## 4. 멀티플레이가 동작하는 원리
+## 5. Apps Script 폴링이 동작하는 원리
 
 Apps Script 는 **WebSocket 서버를 띄울 수 없습니다.** 상주 프로세스가 없고 요청/응답만
 가능하며 `google.script.run` 왕복은 보통 200~600ms 입니다. 그래서 다음 구조로
@@ -120,7 +179,7 @@ Apps Script 는 **WebSocket 서버를 띄울 수 없습니다.** 상주 프로�
 
 ---
 
-## 5. 원본 데이터 출처
+## 6. 원본 데이터 출처
 
 렌더링 수치는 전부 diepcustom 저장소에서 뽑았습니다. `tools/gen_data.py` 가 유일한 출처이고
 `src/js_data.html` 은 그 결과물이라 직접 고치지 않습니다.
@@ -156,7 +215,7 @@ python3 tools/gen_data.py /tmp/diepcustom > src/js_data.html
 
 ---
 
-## 6. 개발
+## 7. 개발
 
 ```bash
 # Apps Script 없이 브라우저에서 바로 테스트할 단일 파일 만들기
@@ -167,9 +226,11 @@ python3 tools/build_standalone.py > dist/game.html
 # 문법 검사
 ./tools/check_js.sh src/js_*.html
 
-# 자동 테스트 (원본 수치 검증 · 탱크 48종 시뮬 · 멀티 동기화)
+# 자동 테스트
 npm i playwright
-node tools/test.mjs
+node tools/test.mjs       # 원본 수치 검증 · 탱크 48종 시뮬 · Apps Script 동기화
+node tools/test_rtc.mjs   # WebRTC 브라우저 직통
+node tools/test_ws.mjs    # WebSocket 권위 서버 (서버를 띄워서 검증)
 ```
 
 ### 파일 구성
@@ -179,12 +240,25 @@ src/
   Code.gs         Apps Script 서버 - doGet, 공용 방 중계(sync), 인원 조회, 최고점수
   index.html      화면 구조 + 다른 파일 include
   styles.html     HUD (diep 배치: 좌상단 진화 / 우상단 순위 / 좌하단 스탯 / 하단 점수 / 우하단 미니맵)
-  js_data.html    [생성물] 원본에서 뽑은 색·탱크·도형·부가장치 데이터
-  js_engine.html  수학, 시드 난수, 공간분할, 입력, 화면 비율, 카메라
-  js_net.html     공용 방 - 파이프라인 동기화, 직렬화, 전송 방식 3종
-  js_world.html   시뮬레이션 - 원본 물리/피해/발사/드론/봇
+  js_data.html    [생성물][공유] 원본에서 뽑은 색·탱크·도형·부가장치 데이터
+  js_core.html    [공유] 수학, 시드 난수, 공간분할, 상수  (DOM 참조 금지)
+  js_world.html   [공유] 시뮬레이션 - 원본 물리/피해/발사/드론/봇  (DOM 참조 금지)
+  js_client.html  입력, 화면 비율, 카메라
+  js_rtc.html     WebRTC 브라우저 직통
+  js_net.html     Apps Script 폴링 - 파이프라인 동기화, 직렬화, 전송 방식 3종
+  js_ws.html      WebSocket 실시간 모드 - 스냅샷 보간, 내 탱크 예측
   js_render.html  렌더러
   js_main.html    부팅, 게임 루프, HUD
+
+  [공유] 표시된 세 파일은 브라우저와 Node 서버가 함께 씁니다.
+
+server/
+  index.js        HTTP + WebSocket, 게임 페이지 서빙
+  room.js         방 = World 하나를 25tps 로 돌린다
+  protocol.js     바이너리 프로토콜
+  shared.js       src/ 의 공유 파일을 Node 로 로드
+  client.js       src/ 를 단일 HTML 로 합쳐서 서빙
+deploy/           systemd / Caddy / nginx / Cloud Run
 tools/
   gen_data.py          diepcustom -> js_data.html
   build_standalone.py  Apps Script 템플릿 -> 단일 HTML
@@ -194,7 +268,7 @@ tools/
 
 ---
 
-## 7. 라이선스
+## 8. 라이선스
 
 원본 [ABCxFF/diepcustom](https://github.com/ABCxFF/diepcustom) 이 **AGPL-3.0** 이고
 이 프로젝트는 그 데이터와 공식을 옮겨 만든 파생물이므로 동일하게 **AGPL-3.0** 을 따릅니다.

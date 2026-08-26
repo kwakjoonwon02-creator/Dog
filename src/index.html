@@ -62,7 +62,11 @@
 
         <div id="roomStatus">공용 방 확인 중…</div>
 
-        <button id="playBtn" type="button">공용 방 입장</button>
+        <button id="liveBtn" type="button">실시간 서버 접속</button>
+        <input id="wsInput" maxlength="120" placeholder="wss://내서버주소" autocomplete="off"
+               autocorrect="off" autocapitalize="off" spellcheck="false">
+
+        <button id="playBtn" class="ghost" type="button">공용 방 입장 (Apps Script · 느림)</button>
         <button id="soloBtn" class="ghost" type="button">혼자 연습하기</button>
 
         <div class="opts">
@@ -94,6 +98,11 @@
         </div>
 
         <p class="note">
+          <b>실시간 서버</b>는 server/ 를 VPS 나 Cloud Run 에 올린 주소입니다. WebSocket 이라
+          20~50ms 로 진짜 실시간입니다. 서버가 게임 페이지도 같이 주므로 그 주소를 바로 열면
+          이 칸이 자동으로 채워집니다.<br><br>
+          <b>공용 방</b>은 Apps Script 만으로 도는 대체 경로입니다. 왕복이 400~1500ms 라
+          상대 움직임이 늦게 보입니다. 방화벽 때문에 서버에 못 붙을 때 쓰세요.<br><br>
           이 주소를 연 사람은 모두 <b>같은 공용 방</b>에 들어갑니다. 방 이름은 없습니다.
           Apps Script 는 WebSocket 을 못 쓰므로 요청을 항상 2개 물려두는 방식으로
           지연을 RTT 수준까지 낮췄고, 내 탱크와 내 탄환은 100% 로컬에서 돌아가
@@ -143,8 +152,11 @@
 </div>
 
 <?!= include('js_data'); ?>
-<?!= include('js_engine'); ?>
+<?!= include('js_core'); ?>
+<?!= include('js_client'); ?>
+<?!= include('js_rtc'); ?>
 <?!= include('js_net'); ?>
+<?!= include('js_ws'); ?>
 <?!= include('js_world'); ?>
 <?!= include('js_render'); ?>
 <?!= include('js_main'); ?>

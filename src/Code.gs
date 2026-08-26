@@ -20,7 +20,14 @@ var PUBLIC_ROOM = 'public';   // 공용 방 하나만 쓴다
 var ROOM_TTL = 25;        // 플레이어 상태 캐시 수명(초)
 var MEMBER_TTL = 90;      // 방 참가자 목록 수명(초)
 var SEED_TTL = 21600;     // 방 시드 수명(초, 캐시 최대치 6시간)
-var MAX_MEMBERS = 16;
+var MAX_MEMBERS = 12;     // 롱폴링이 동시 실행 슬롯을 잡으므로 인원을 낮춘다
+
+/* 롱폴링 - 새 소식이 생길 때까지 응답을 붙잡아 둔다.
+   Apps Script 는 스트리밍(SSE)을 못 하지만 요청을 붙잡는 것은 된다.
+   ContentService 가 응답을 버퍼링하므로 이게 유일한 서버 푸시 수단이다. */
+var HOLD_MAX = 5000;      // 한 요청을 붙잡아 둘 최대 시간(ms)
+var HOLD_STEP = 30;       // 캐시를 다시 확인하는 간격(ms)
+var MEMBER_RECHECK = 8;   // 몇 번마다 참가자 목록을 다시 읽을지
 var SCORE_KEY = 'diep_arena_highscores_v1';
 var SCORE_LIMIT = 10;
 
@@ -87,8 +94,9 @@ function sync(p) {
   var id = sanitize_(p.i);
   var now = Date.now();
 
-  /* 1. 내 상태 기록 (다른 플레이어와 키가 겹치지 않으므로 잠금 불필요) */
-  cache.put(pkey_(room, id), JSON.stringify({ t: now, s: p.s, e: p.e || [] }), ROOM_TTL);
+  /* 1. 내 상태 기록 (플레이어마다 키가 달라 잠금이 필요 없다) */
+  cache.put(pkey_(room, id),
+    JSON.stringify({ t: now, s: p.s, e: p.e || [], b: p.b, g: p.g || [] }), ROOM_TTL);
 
   /* 2. 참가자 목록 - 내가 빠져 있으면 넣는다 (경합이 나도 다음 요청에 복구됨) */
   var mkey = 'M|' + room;
@@ -103,47 +111,79 @@ function sync(p) {
   }
 
   /* 3. 방 시드 - 모든 클라이언트가 같은 도형 배치를 만들기 위해 필요 */
-  var skey = 'S|' + room;
-  var seed = cache.get(skey);
-  if (!seed) {
-    var lock = LockService.getScriptLock();
-    if (lock.tryLock(1500)) {
-      try {
-        seed = cache.get(skey);
-        if (!seed) {
-          seed = String((Math.random() * 0x7FFFFFFF) | 0);
-          cache.put(skey, seed, SEED_TTL);
-        }
-      } finally {
-        lock.releaseLock();
-      }
-    } else {
-      seed = '1';
+  var seed = roomSeed_(cache, room);
+
+  /* 4. 롱폴링 - since 보다 새로운 소식이 생기면 즉시 반환한다.
+        hold 가 0 이면(업로드 전용 채널) 곧바로 돌려준다. */
+  var hold = Math.max(0, Math.min(Number(p.h) || 0, HOLD_MAX));
+  var since = Number(p.since) || 0;
+  var deadline = now + hold;
+  var out = collect_(cache, room, id, members, since);
+  var spins = 0;
+
+  while (!out.fresh && Date.now() < deadline) {
+    Utilities.sleep(HOLD_STEP);
+    spins++;
+    if (spins % MEMBER_RECHECK === 0) {
+      var raw2 = cache.get(mkey);
+      if (raw2) members = raw2.split(',');
     }
-  }
-
-  /* 4. 방 전체 상태를 한 번에 읽는다 */
-  var keys = [];
-  for (var i = 0; i < members.length; i++) keys.push(pkey_(room, members[i]));
-  var all = cache.getAll(keys);
-
-  var players = [], live = [];
-  for (i = 0; i < members.length; i++) {
-    var v = all[pkey_(room, members[i])];
-    if (!v) continue;                       // 만료됨 = 나간 것으로 본다
-    live.push(members[i]);
-    if (members[i] === id) continue;         // 내 상태는 돌려받을 필요 없음
-    try {
-      var d = JSON.parse(v);
-      players.push({ i: members[i], t: d.t, s: d.s, e: d.e });
-    } catch (err) { /* 무시 */ }
+    out = collect_(cache, room, id, members, since);
   }
 
   /* 죽은 참가자를 목록에서 정리 */
-  if (live.length !== members.length) cache.put(mkey, live.join(','), MEMBER_TTL);
+  if (out.live.length !== members.length) cache.put(mkey, out.live.join(','), MEMBER_TTL);
+  out.live.sort();
 
-  live.sort();
-  return { t: now, seed: Number(seed), p: players, host: live[0] || id, n: live.length };
+  return {
+    t: Date.now(), seed: seed, p: out.players,
+    host: out.live[0] || id, n: out.live.length,
+    held: spins * HOLD_STEP
+  };
+}
+
+/** 방 안 모두의 상태를 모으고, since 이후 갱신이 있었는지 알려준다. */
+function collect_(cache, room, id, members, since) {
+  var keys = [], i;
+  for (i = 0; i < members.length; i++) {
+    if (members[i]) keys.push(pkey_(room, members[i]));
+  }
+  var all = keys.length ? cache.getAll(keys) : {};
+  var players = [], live = [], fresh = false;
+  for (i = 0; i < members.length; i++) {
+    if (!members[i]) continue;
+    var v = all[pkey_(room, members[i])];
+    if (!v) continue;                        // 만료됨 = 나간 것으로 본다
+    live.push(members[i]);
+    if (members[i] === id) continue;          // 내 상태는 돌려받을 필요 없음
+    try {
+      var d = JSON.parse(v);
+      if (d.t > since) fresh = true;
+      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g });
+    } catch (err) { /* 무시 */ }
+  }
+  /* 혼자면 기다릴 이유가 없다 */
+  if (live.length <= 1) fresh = true;
+  return { players: players, live: live, fresh: fresh };
+}
+
+function roomSeed_(cache, room) {
+  var skey = 'S|' + room;
+  var seed = cache.get(skey);
+  if (seed) return Number(seed);
+  var lock = LockService.getScriptLock();
+  if (lock.tryLock(1500)) {
+    try {
+      seed = cache.get(skey);
+      if (!seed) {
+        seed = String((Math.random() * 0x7FFFFFFF) | 0);
+        cache.put(skey, seed, SEED_TTL);
+      }
+    } finally {
+      lock.releaseLock();
+    }
+  }
+  return Number(seed || 1);
 }
 
 function pkey_(room, id) { return 'P|' + room + '|' + id; }

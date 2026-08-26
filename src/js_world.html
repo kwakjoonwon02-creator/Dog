@@ -2,6 +2,7 @@
 'use strict';
 /* =========================================================================
    시뮬레이션 - diepcustom 원본 공식을 그대로 사용
+   ★ 이 파일은 브라우저와 Node 서버가 함께 쓴다. DOM 을 참조하면 안 된다.
    속도는 원본과 동일하게 "틱당 단위" 로 저장하고,
    한 스텝이 몇 틱인지(kt = dt * TPS)만 곱해서 적분한다.
 
@@ -11,6 +12,9 @@
      TankBody   velocity.add(move * movementSpeed)
      Live.ts    applyCollision()    : 아래 collide() 에 그대로 옮김
    ========================================================================= */
+
+/** 서버(Node)에는 Net 이 없다 */
+function hasNet() { return typeof Net !== 'undefined' && Net; }
 
 var T_TANK = 0, T_SHAPE = 1, T_PROJ = 2;
 var P_BULLET = 0, P_DRONE = 1, P_TRAP = 2, P_ROCKET = 3,
@@ -62,6 +66,11 @@ function Ent() {
   /* 탱크 */
   this.def = null; this.name = ''; this.isBot = false; this.isPlayer = false;
   this.isRemote = false; this.netId = '';
+  this.netAngle = 0; this.netFlags = 0;
+  this.corrX = 0; this.corrY = 0; this.corrT = 0;
+  /* 스냅샷 보간(온라인 모드) */
+  this.isNet = false; this.sx = undefined; this.sy = 0; this.sa = 0;
+  this.tx = 0; this.ty = 0; this.ta = 0; this.isStar = false;
   this.level = 1; this.scoreVal = 0; this.statsAvailable = 0; this.statsSpent = 0;
   this.stat = null; this.bar = null; this.guards = null; this.turrets = null;
   this.scaleFactor = 1; this.reloadTime = 15; this.movementSpeed = 0;
@@ -967,7 +976,7 @@ function killEntity(e) {
     World.boom(e.x, e.y, e.color, e.shapeKey === 'alphaPentagon' ? 28 : 9,
                e.shapeKey === 'alphaPentagon' ? 20 : 12);
     if (!e.noReward && killer) onKill(killer, e);
-    if (Net.active && killer && killer.isPlayer) Net.sendShapeKill(e.shapeIdx);
+    if (hasNet() && Net.active && killer && killer.isPlayer) Net.sendShapeKill(e.shapeIdx);
   } else if (e.type === T_PROJ) {
     World.boom(e.x, e.y, e.color, 4, 7);
     if (e.sub === P_DRONE || e.sub === P_NECRO || e.sub === P_MINION || e.sub === P_SWARM) {
@@ -1091,7 +1100,12 @@ function sweepArray(arr, kind) {
     if (e.dying >= 1) {
       if (kind === 0) {
         if (e.isPlayer) { e.alive = false; continue; }
-        if (e.isRemote) { arr[i] = arr[arr.length - 1]; arr.pop(); release(e); continue; }
+        if (e.isRemote) {
+          /* Net.peers 에 죽은 참조가 남지 않도록 반드시 dropPeer 를 거친다 */
+          if (hasNet() && Net.peers && Net.peers[e.netId] === e) Net.dropPeer(e.netId);
+          else { arr[i] = arr[arr.length - 1]; arr.pop(); release(e); }
+          continue;
+        }
         respawnBot(e);
         continue;
       }

@@ -135,7 +135,9 @@ const ok = (name, cond, extra) => {
   /* 호스트가 굴리는 봇이 상대에게도 보이는가 */
   await a.evaluate(() => { Game.wantBots = 4; Net.wantBots = 4; World.ensureBots(4); });
   await b.waitForTimeout(2500);
-  const botsSeen = await b.evaluate(() => World.tanks.filter(t => t.isRemote).length);
+  /* 봇의 netId 는 '~<호스트id>:<번호>' 형태다 */
+  const botsSeen = await b.evaluate(() =>
+    Object.keys(Net.peers).filter(k => k.charAt(0) === '~').length);
   ok('호스트 봇 4기가 상대에게 중계됨', botsSeen === 4, botsSeen);
   ok('멀티 중 오류 없음', errs.length === 0, errs.slice(0, 3));
   await ctx.close();
