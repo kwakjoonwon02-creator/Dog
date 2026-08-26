@@ -20,7 +20,7 @@ var RTC_ICE = [
 
 var RTC_SEND_HZ = 25;      // 상태 전송 주기
 var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 죽은 연결로 본다
-var RTC_TIMEOUT = 25000;   // 연결 시도 제한 (Apps Script 중계가 느려서 넉넉히)
+var RTC_TIMEOUT = 15000;   // 연결 시도 제한. 세대가 있어 재시도가 안전하므로 짧게 잡는다
 
 /** "candidate:... typ host" 에서 종류만 뽑는다 */
 function candType(str) {
@@ -63,6 +63,7 @@ var Rtc = {
   supported: (typeof RTCPeerConnection !== 'undefined'),
   links: Object.create(null),     // netId -> link
   sig: Object.create(null),       // netId -> {d: 설명, c: [후보...]}  (재전송 가능한 상태)
+  gen: Object.create(null),       // netId -> 협상 세대. 재시도할 때마다 올린다
   sendAt: 0,
   open: 0, trying: 0, failed: 0,
   bestRtt: 0,
@@ -78,24 +79,27 @@ var Rtc = {
   ensure: function (peerId) {
     if (!this.enabled || !this.supported) return;
     if (this.links[peerId]) return;
-    var initiator = Net.id < peerId;
-    this.create(peerId, initiator);
+    if (Net.id >= peerId) return;          // 제안은 id 작은 쪽만. 응답측은 offer 를 받고 만든다
+    this.gen[peerId] = (this.gen[peerId] || 0) + 1;
+    this.create(peerId, true, this.gen[peerId]);
   },
 
-  create: function (peerId, initiator) {
+  create: function (peerId, initiator, gen) {
     var self = this;
     var pc;
     try { pc = new RTCPeerConnection({ iceServers: RTC_ICE }); }
     catch (e) { this.failed++; return null; }
 
+    this.gen[peerId] = gen;
     var link = {
-      id: peerId, pc: pc, dc: null, open: false, initiator: initiator,
+      id: peerId, pc: pc, dc: null, open: false, initiator: initiator, gen: gen,
       startedAt: performance.now(), lastMsg: 0, rtt: 0, lastPing: 0,
       remoteSet: false, pendingCand: [], bytes: 0,
       appliedSdp: '', seenCand: Object.create(null),
       myCandTypes: Object.create(null), theirCandTypes: Object.create(null),
       sentCands: 0, gotCands: 0, note: '', ice: '',
-      myMdns: false, theirMdns: false, mySrflx: '', theirSrflx: '', pair: ''
+      myMdns: false, theirMdns: false, mySrflx: '', theirSrflx: '', pair: '',
+      iceLog: []
     };
     this.links[peerId] = link;
     this.trying++;
@@ -115,7 +119,11 @@ var Rtc = {
       link.note = st;
       if (st === 'failed' || st === 'closed') self.drop(peerId, true);
     };
-    pc.oniceconnectionstatechange = function () { link.ice = pc.iceConnectionState; };
+    pc.oniceconnectionstatechange = function () {
+      link.ice = pc.iceConnectionState;
+      if (link.iceLog[link.iceLog.length - 1] !== link.ice) link.iceLog.push(link.ice);
+      if (link.ice === 'failed') self.drop(peerId, true);
+    };
 
     if (initiator) {
       var dc = pc.createDataChannel('game', { ordered: false, maxRetransmits: 0 });
@@ -180,7 +188,7 @@ var Rtc = {
       if (l && l.open) continue;                 // 붙었으면 그만 보낸다
       var b = this.sig[id];
       if (!b.d && !b.c.length) continue;
-      out.push({ to: id, d: b.d, c: b.c });
+      out.push({ to: id, d: b.d, c: b.c, n: this.gen[id] || 1 });
     }
     return out;
   },
@@ -189,9 +197,15 @@ var Rtc = {
   onBundle: function (from, b) {
     if (!this.enabled || !this.supported || !b || b.to !== Net.id) return;
     var self = this;
+    var gen = b.n || 1;
     var link = this.links[from];
 
-    if (b.d && b.d.type === 'offer' && !link) link = this.create(from, false);
+    /* 상대가 새 세대로 다시 시작했으면 내 쪽도 통째로 버리고 새로 만든다.
+       (예전에는 한쪽만 재시도해서 상대의 낡은 연결이 새 offer 를 못 받아 영구히 꼬였다) */
+    if (link && gen > link.gen) { this.drop(from); link = null; }
+    if (link && gen < link.gen) return;                 // 지난 시도의 잔재 - 무시
+
+    if (!link && b.d && b.d.type === 'offer') link = this.create(from, false, gen);
     if (!link) return;
 
     /* 설명(offer/answer)은 처음 본 것만 적용 */
@@ -343,6 +357,8 @@ var Rtc = {
              ' (' + l.gotCands + '개)');
       L.push('  상대 설명   : ' + (l.appliedSdp ? '받음' : '아직 못 받음'));
       L.push('  ICE 상태    : ' + (l.ice || '-') + (l.pair ? '  경로 ' + l.pair : ''));
+      if (l.iceLog.length) L.push('  ICE 진행    : ' + l.iceLog.join(' > '));
+      L.push('  협상 세대   : ' + l.gen + '회차');
       L.push('  주소 감춤   : 나 ' + (l.myMdns ? 'mDNS(.local)' : '실주소') +
              ' / 상대 ' + (l.theirMdns ? 'mDNS(.local)' : '실주소'));
       if (l.mySrflx || l.theirSrflx) {

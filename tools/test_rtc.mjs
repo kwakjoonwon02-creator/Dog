@@ -78,6 +78,26 @@ ok('상대 위치가 직통으로 따라옴 (오차 <150)',
 // 직통이 붙으면 Apps Script 폴링이 느려져야 한다 (할당량 절약)
 ok('직통 성립 후 Apps Script 요청 간격이 늘어남', both[0].minGap > 500, both[0].minGap);
 
+/* 한쪽에서만 끊겼을 때 양쪽이 같이 다시 붙는가 (예전에는 여기서 영구히 꼬였다) */
+await a.evaluate(() => {
+  for (const k in Rtc.links) Rtc.drop(k, true);
+});
+let back = null;
+for (let i = 0; i < 40; i++) {
+  await a.waitForTimeout(500);
+  back = await Promise.all([
+    a.evaluate(() => Rtc.open),
+    b.evaluate(() => Rtc.open)
+  ]);
+  if (back[0] === 1 && back[1] === 1) break;
+}
+ok('한쪽만 끊겨도 양쪽이 다시 붙음', back[0] === 1 && back[1] === 1, back);
+const gens = await Promise.all([
+  a.evaluate(() => Object.values(Rtc.links).map(l => l.gen)),
+  b.evaluate(() => Object.values(Rtc.links).map(l => l.gen))
+]);
+ok('양쪽 협상 세대가 일치', JSON.stringify(gens[0]) === JSON.stringify(gens[1]), gens);
+
 /* 진단 리포트 */
 const rep = await a.evaluate(() => Rtc.report());
 ok('진단 리포트 생성', rep.includes('직통 연결') && rep.includes('--- 해석 ---'));
