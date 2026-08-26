@@ -92,6 +92,8 @@ const ok = (name, cond, extra) => {
     p.on('pageerror', e => errs.push(name + ': ' + e.message));
     await p.goto(URL);
     await p.waitForTimeout(250);
+    /* 이 파일은 WebRTC 가 막혔을 때의 폴백(Apps Script 폴링)을 검사한다 */
+    await p.evaluate(() => { Rtc.enabled = false; });
     await p.fill('#nameInput', name);
     await p.selectOption('#botSel', String(bots));
     await p.click('#playBtn');          // 공용 방 입장
@@ -107,7 +109,7 @@ const ok = (name, cond, extra) => {
     seenX: World.tanks.filter(t => t.isRemote).map(t => Math.round(t.x))[0]
   }));
   const A = await grab(a), B = await grab(b);
-  console.log('멀티플레이');
+  console.log('멀티플레이 (WebRTC 차단 시 폴백 경로)');
   ok('같은 공용 방 시드 공유', A.seed === B.seed && A.seed > 1, [A.seed, B.seed]);
   ok('서로를 인식', A.remotes === 1 && B.remotes === 1, [A.remotes, B.remotes]);
   ok('호스트 합의', A.host === B.host, [A.host, B.host]);

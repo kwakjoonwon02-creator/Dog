@@ -76,9 +76,15 @@ var Rtc = {
   },
 
   /** 상대가 보이면 연결을 시작한다. id 가 작은 쪽이 offer 를 만든다(충돌 방지). */
+  /** 호스트 <-> 각 클라이언트 링크만 만든다 (판정은 호스트가 하므로 메시가 필요 없다) */
+  wanted: function (peerId) {
+    return Net.isHost || peerId === Net.host;
+  },
+
   ensure: function (peerId) {
     if (!this.enabled || !this.supported) return;
     if (this.links[peerId]) return;
+    if (!this.wanted(peerId)) return;
     if (Net.id >= peerId) return;          // 제안은 id 작은 쪽만. 응답측은 offer 를 받고 만든다
     this.gen[peerId] = (this.gen[peerId] || 0) + 1;
     this.create(peerId, true, this.gen[peerId]);
@@ -149,13 +155,30 @@ var Rtc = {
       self.open++;
       self.trying = Math.max(0, self.trying - 1);
       link.lastMsg = performance.now();
+      self.wire2(link);
       UIEvents.onRtc && UIEvents.onRtc();
     };
     dc.onclose = function () { self.drop(link.id, true); };
     dc.onmessage = function (e) { self.onData(link, e.data); };
   },
 
+  /** 링크가 열렸을 때 역할을 정한다 */
+  wire2: function (link) {
+    if (Net.isHost) {
+      Host.start();
+      Host.addClient(link);
+    } else if (link.id === Net.host) {
+      Ws.attachRtc(link, Net.name);
+      UIEvents.onJoinHost && UIEvents.onJoinHost();
+    }
+  },
+
   drop: function (peerId, countFail) {
+    if (Host.active) Host.removeClient(peerId);
+    if (Ws.viaRtc && peerId === Net.host) {
+      Ws.detachRtc();
+      UIEvents.onLeaveHost && UIEvents.onLeaveHost();
+    }
     var link = this.links[peerId];
     if (!link) return;
     if (link.open) this.open = Math.max(0, this.open - 1);
@@ -253,29 +276,16 @@ var Rtc = {
     link.pendingCand.length = 0;
   },
 
-  /* ------------------------------------------------------------ 데이터 */
+  /* ------------------------------------------------------------ 데이터
+     호스트는 클라이언트 입력을, 클라이언트는 호스트 스냅샷을 받는다.
+     server/ 와 같은 바이너리 프로토콜이라 클라이언트 코드가 그대로 재사용된다. */
   onData: function (link, raw) {
-    var msg;
-    try { msg = JSON.parse(raw); } catch (e) { return; }
     link.lastMsg = performance.now();
-    link.bytes += raw.length || 0;
-
-    if (msg.p) {                                   // 핑
-      link.dc.send('{"q":' + msg.p + '}');
-      return;
-    }
-    if (msg.q !== undefined) {                     // 퐁
-      link.rtt = performance.now() - link.lastPing;
-      return;
-    }
-    if (msg.s) {
-      /* 직통이라 지연이 거의 없다. RTT 절반만 보정에 쓴다. */
-      Net.applyPeer(link.id, msg.s, link.rtt / 2, false);
-      if (msg.b) {
-        for (var i = 0; i < msg.b.length; i++) Net.applyPeer('~' + link.id + ':' + i, msg.b[i], link.rtt / 2, true);
-      }
-    }
-    if (msg.e) Net.applyEvents(link.id, msg.e);
+    if (!(raw instanceof ArrayBuffer)) return;
+    link.bytes += raw.byteLength;
+    var v = new DataView(raw);
+    if (Net.isHost) Host.onPacket(link.id, v);
+    else if (link.id === Net.host) { Ws.bytesIn += raw.byteLength; Ws.handle(v); }
   },
 
   /** 매 프레임 */
@@ -283,47 +293,26 @@ var Rtc = {
     if (!this.enabled || !this.supported) return;
     var now = performance.now();
 
-    /* 오래 걸리거나 끊긴 연결 정리 */
+    /* 호스트가 바뀌었으면 역할을 다시 잡는다 */
+    if (this.wasHost !== Net.isHost) {
+      this.wasHost = Net.isHost;
+      if (!Net.isHost) Host.stop();
+      for (var g in this.links) if (!this.wanted(g)) this.drop(g);
+    }
+
     for (var k in this.links) {
       var l = this.links[k];
       if (!l.open && now - l.startedAt > RTC_TIMEOUT) { this.drop(k, true); continue; }
-      if (l.open && now - l.lastMsg > RTC_STALE_MS * 6) { this.drop(k, true); continue; }
-      if (!l.open && now - (l.statAt || 0) > 1500) {
-        l.statAt = now;
-        pollPair(l);
-      }
-      if (l.open && now - l.lastPing > 1000) {
-        l.lastPing = now;
-        try { l.dc.send('{"p":' + (now | 0) + '}'); } catch (e) {}
-      }
+      if (l.open && now - l.lastMsg > RTC_STALE_MS * 8) { this.drop(k, true); continue; }
+      if (!l.open && now - (l.statAt || 0) > 1500) { l.statAt = now; pollPair(l); }
     }
-
-    if (now - this.sendAt < 1000 / RTC_SEND_HZ) return;
-    this.sendAt = now;
-
-    var p = World.player;
-    if (!p) return;
-    var payload = { s: encodeTank(p, Net.name), e: Net.outEvents.slice(-8) };
-    if (Net.isHost && Net.wantBots) {
-      var bots = [], ts = World.tanks;
-      for (var i = 0; i < ts.length; i++) {
-        if (ts[i].isBot && ts[i].alive) {
-          var enc = encodeTank(ts[i], ts[i].name);
-          if (enc) bots.push(enc);
-        }
-      }
-      payload.b = bots;
-    }
-    var text = JSON.stringify(payload);
 
     var best = 0;
     for (k in this.links) {
-      var link = this.links[k];
-      if (!link.open) continue;
-      try { link.dc.send(text); } catch (e) {}
-      if (!best || link.rtt < best) best = link.rtt;
+      var lk = this.links[k];
+      if (lk.open && (!best || lk.rtt < best)) best = lk.rtt;
     }
-    this.bestRtt = best;
+    if (Ws.viaRtc) this.bestRtt = Ws.rtt; else this.bestRtt = best;
   },
 
   /** 이 상대와 직통이 살아 있나 (살아 있으면 Apps Script 상태는 무시한다) */

@@ -34,6 +34,7 @@ var Ws = {
   roster: Object.create(null),
   onOpen: null, onClose: null, onDied: null,
   sendAt: 0, sendHz: 30,
+  sink: null, viaRtc: false,
   bytesIn: 0, bytesOut: 0, rateAt: 0, kbps: 0,
 
   connect: function (url, name, cb) {
@@ -73,9 +74,26 @@ var Ws = {
 
   /* ------------------------------------------------------------- 송신 */
   raw: function (buf) {
-    if (!this.sock || this.sock.readyState !== 1) return;
-    this.sock.send(buf);
+    if (this.sink) { try { this.sink(buf); } catch (e) { return; } }
+    else if (this.sock && this.sock.readyState === 1) this.sock.send(buf);
+    else return;
     this.bytesOut += buf.byteLength;
+  },
+
+  /** WebRTC 호스트에 붙는다. WebSocket 서버에 붙는 것과 완전히 같은 프로토콜이다. */
+  attachRtc: function (link, name) {
+    var self = this;
+    this.close();
+    this.viaRtc = true;
+    this.connected = true;
+    this.sink = function (buf) { if (link.dc && link.dc.readyState === 'open') link.dc.send(buf); };
+    this.sendJoin(name);
+    this.pingLoop();
+  },
+
+  detachRtc: function () {
+    this.sink = null; this.viaRtc = false; this.connected = false;
+    clearTimeout(this._pingT);
   },
 
   sendJoin: function (name) {
