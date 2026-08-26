@@ -283,9 +283,12 @@ var World = {
     }
   },
 
-  killShapeSlot: function (idx) {
+  /** 세대가 맞을 때만 없앤다. 같은 이벤트를 여러 번 받아도 한 번만 적용된다. */
+  killShapeSlot: function (idx, gen) {
     var e = this.shapeSlots[idx];
-    if (e && e.alive && !e.dying) { e.noReward = true; e.health = -1; }
+    if (!e || !e.alive || e.dying) return;
+    if (gen !== undefined && (e.shapeGen || 0) !== gen) return;
+    e.noReward = true; e.health = -1;
   },
 
   boom: function (x, y, color, n, spd) {
@@ -976,7 +979,7 @@ function killEntity(e) {
     World.boom(e.x, e.y, e.color, e.shapeKey === 'alphaPentagon' ? 28 : 9,
                e.shapeKey === 'alphaPentagon' ? 20 : 12);
     if (!e.noReward && killer) onKill(killer, e);
-    if (hasNet() && Net.active && killer && killer.isPlayer) Net.sendShapeKill(e.shapeIdx);
+    if (hasNet() && Net.active && killer && killer.isPlayer) Net.sendShapeKill(e.shapeIdx, e.shapeGen || 0);
   } else if (e.type === T_PROJ) {
     World.boom(e.x, e.y, e.color, 4, 7);
     if (e.sub === P_DRONE || e.sub === P_NECRO || e.sub === P_MINION || e.sub === P_SWARM) {

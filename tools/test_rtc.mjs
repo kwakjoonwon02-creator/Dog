@@ -70,10 +70,11 @@ for (let i = 0; i < 12; i++) {
       return r.length ? Math.round(r[0].x) : null;
     })
   ]);
-  if (seen[1] !== null && Math.abs(seen[0] - seen[1]) < 150) break;
+  if (seen[1] !== null && Math.abs(seen[0] - seen[1]) < 20) break;
 }
-ok('상대 위치가 직통으로 따라옴 (오차 <150)',
-   seen[1] !== null && Math.abs(seen[0] - seen[1]) < 150, seen);
+/* 직통은 예측을 안 쓰므로 보이는 위치가 실제와 거의 같아야 한다 */
+ok('상대 위치가 실제와 일치 (오차 <20)',
+   seen[1] !== null && Math.abs(seen[0] - seen[1]) < 20, seen);
 
 // 직통이 붙으면 Apps Script 폴링이 느려져야 한다 (할당량 절약)
 ok('직통 성립 후 Apps Script 요청 간격이 늘어남', both[0].minGap > 500, both[0].minGap);

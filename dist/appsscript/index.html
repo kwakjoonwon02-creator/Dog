@@ -870,7 +870,7 @@ var RTC_ICE = [
   { urls: 'stun:stun1.l.google.com:19302' }
 ];
 
-var RTC_SEND_HZ = 25;      // 상태 전송 주기
+var RTC_SEND_HZ = 33;      // 직통은 대역폭이 싸므로 자주 보낸다 (지연/오차 감소)
 var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 죽은 연결로 본다
 var RTC_TIMEOUT = 15000;   // 연결 시도 제한. 세대가 있어 재시도가 안전하므로 짧게 잡는다
 
@@ -1187,12 +1187,33 @@ var Rtc = {
   /** 진단 리포트 - 어디서 막혔는지 사람이 읽을 수 있게 */
   report: function () {
     var L = [];
-    L.push('WebRTC 지원      : ' + (this.supported ? '예' : '아니오'));
-    L.push('공용 방 인원     : ' + Net.peerCount + '명' +
-           (Net.peerCount < 2 ? '  ← 혼자면 직통이 생길 수 없습니다' : ''));
-    L.push('Apps Script 왕복 : ' + Math.round(Net.rtt) + 'ms' +
-           (Net.errors ? '  (오류 ' + Net.errors + '회)' : ''));
-    L.push('직통 연결        : ' + this.open + '명 성립 / ' + this.trying + '명 시도 중 / ' +
+    L.push('=== 공용 방 ===');
+    L.push('연결 상태   : ' + (!Net.active ? '방에 안 들어와 있음'
+      : (Net.lastOkAt ? Math.round((performance.now() - Net.lastOkAt) / 100) / 10 + '초 전 응답 받음'
+                      : '아직 응답 없음')));
+    L.push('전송 방식   : ' + (Net.transportName || '-') +
+           '   왕복 ' + Math.round(Net.rtt) + 'ms' +
+           (Net.errors ? '   오류 ' + Net.errors + '회' : ''));
+    L.push('내 id       : ' + Net.id + (Net.serverMe && Net.serverMe !== Net.id
+           ? '   (서버 인식: ' + Net.serverMe + ' ← 다릅니다!)' : ''));
+    L.push('서버가 본 방: ' + (Net.members.length
+           ? Net.members.length + '명  [' + Net.members.join(', ') + ']'
+           : '(비어 있음)'));
+    L.push('내 화면의 상대: ' + Object.keys(Net.peers).length + '명');
+    if (Net.peerCount < 2) {
+      L.push('');
+      L.push('※ 서버가 나 혼자로 보고 있습니다. 상대가 같은 방에 못 들어온 상태입니다.');
+      L.push('  확인할 것');
+      L.push('   1) 두 기기가 정말 같은 /exec 주소를 열었는가');
+      L.push('      (편집기 미리보기 /dev 와 배포 주소 /exec 는 다른 주소입니다)');
+      L.push('   2) 코드를 고친 뒤 [배포 관리 → 편집 → 새 버전 → 배포] 를 했는가');
+      L.push('   3) 배포 액세스 권한이 [모든 사용자] 인가');
+      L.push('   4) 상대도 [공용 방 입장] 을 눌렀는가 (혼자 연습하기는 방에 안 들어갑니다)');
+    }
+    L.push('');
+    L.push('=== WebRTC 직통 ===');
+    L.push('지원        : ' + (this.supported ? '예' : '아니오'));
+    L.push('연결        : ' + this.open + '명 성립 / ' + this.trying + '명 시도 중 / ' +
            this.failed + '회 실패');
     L.push('');
     var any = false;
@@ -1312,7 +1333,9 @@ var NET_F_FIRING = 1, NET_F_REPEL = 2, NET_F_DEAD = 4, NET_F_SPIN = 8;
 var PUBLIC_ROOM = 'public';
 
 var HOLD_MS = 2500;        // 수신 채널을 서버에 붙잡아 둘 시간
-var CORRECT_TIME = 0.18;   // 예측 오차를 흡수하는 시간(초)
+var CORRECT_TIME = 0.18;   // 느린 경로(Apps Script)에서 예측 오차를 흡수하는 시간(초)
+var FRESH_MS = 40;         // 이보다 신선하면 예측하지 않고 받은 값을 그대로 쓴다
+var FRESH_CORRECT = 0.05;  // 직통일 때의 짧은 보정 시간
 var SNAP_DIST = 900;       // 이보다 멀면 보정 대신 순간이동
 
 var Net = {
@@ -1324,6 +1347,7 @@ var Net = {
   rtt: 0, rttN: 0, lastOk: 0, errors: 0, backoff: 0,
   seed: 1, host: '', isHost: false, peerCount: 1,
   sinceServer: 0, serverNow: 0,
+  members: [], serverMe: '', lastOkAt: 0,
   seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
   lastSig: Object.create(null),
   wantBots: 0, onError: null, joinCb: null,
@@ -1454,7 +1478,7 @@ var Net = {
     this.outEvents.push([++this.seq, code]);
     if (this.outEvents.length > 30) this.outEvents.shift();
   },
-  sendShapeKill: function (idx) { if (this.active) this.event('s' + idx); },
+  sendShapeKill: function (idx, gen) { if (this.active) this.event('s' + idx + ':' + gen); },
   sendDeath: function (killerNetId) { if (this.active) this.event('d' + (killerNetId || '')); },
 
   /* ------------------------------------------------------------ 수신 */
@@ -1464,6 +1488,9 @@ var Net = {
       if (this.joinCb) { var cb = this.joinCb; this.joinCb = null; cb(res.seed); }
     }
     this.serverNow = res.t || 0;
+    this.members = res.mem || [];
+    this.serverMe = res.me || '';
+    this.lastOkAt = performance.now();
     this.host = res.host || this.id;
     var wasHost = this.isHost;
     this.isHost = (this.host === this.id);
@@ -1543,7 +1570,8 @@ var Net = {
       if (seq > maxSeq) maxSeq = seq;
       var c = code.charAt(0), arg = code.slice(1);
       if (c === 's') {
-        World.killShapeSlot(+arg);
+        var sp = arg.split(':');
+        World.killShapeSlot(+sp[0], sp.length > 1 ? +sp[1] : undefined);
       } else if (c === 'd') {
         var victim = this.peers[netId];
         if (arg === this.id && World.player && World.player.alive && victim) {
@@ -1658,17 +1686,27 @@ function decodeTank(e, s, ageMs) {
   e.mvx = ((mv >> 8) - 100) / 100;
   e.mvy = ((mv & 255) - 100) / 100;
 
-  /* 받은 상태를 "지금"까지 원본 물리로 앞당긴다 */
-  var ticks = (ageMs / 1000) * TPS;
-  fastForward(s[3], s[4], s[6] / 100, s[7] / 100, e.mvx, e.mvy, e.movementSpeed, ticks, _fw);
+  var tx, ty, correct;
+  if (ageMs <= FRESH_MS) {
+    /* WebRTC 직통 - 방금 만들어진 값이다. 예측하면 오히려 틀어지므로 그대로 쓴다. */
+    tx = s[3]; ty = s[4];
+    e.vx = s[6] / 100; e.vy = s[7] / 100;
+    correct = FRESH_CORRECT;
+  } else {
+    /* Apps Script 경유 - 수백 ms 전 값이라 원본 물리로 "지금"까지 앞당긴다 */
+    var ticks = (ageMs / 1000) * TPS;
+    fastForward(s[3], s[4], s[6] / 100, s[7] / 100, e.mvx, e.mvy, e.movementSpeed, ticks, _fw);
+    tx = _fw.x; ty = _fw.y;
+    e.vx = _fw.vx; e.vy = _fw.vy;
+    correct = CORRECT_TIME;
+  }
 
-  e.vx = _fw.vx; e.vy = _fw.vy;
-  var dx = _fw.x - e.x, dy = _fw.y - e.y;
+  var dx = tx - e.x, dy = ty - e.y;
   if (dx * dx + dy * dy > SNAP_DIST * SNAP_DIST) {
-    e.x = _fw.x; e.y = _fw.y; e.px = e.x; e.py = e.y;
+    e.x = tx; e.y = ty; e.px = e.x; e.py = e.y;
     e.corrX = e.corrY = 0; e.corrT = 0;
   } else {
-    e.corrX = dx; e.corrY = dy; e.corrT = CORRECT_TIME;
+    e.corrX = dx; e.corrY = dy; e.corrT = correct;
   }
 }
 
@@ -1798,7 +1836,8 @@ var LocalTransport = {
     if (live.length <= 1) fresh = true;
     live.sort();
     localStorage.setItem(mkey, live.join(','));
-    return { t: now, seed: Number(seed), p: players, host: live[0] || p.i, n: live.length, fresh: fresh };
+    return { t: now, seed: Number(seed), p: players, host: live[0] || p.i, n: live.length,
+             fresh: fresh, mem: live, me: p.i };
   }
 };
 </script>
@@ -2472,9 +2511,12 @@ var World = {
     }
   },
 
-  killShapeSlot: function (idx) {
+  /** 세대가 맞을 때만 없앤다. 같은 이벤트를 여러 번 받아도 한 번만 적용된다. */
+  killShapeSlot: function (idx, gen) {
     var e = this.shapeSlots[idx];
-    if (e && e.alive && !e.dying) { e.noReward = true; e.health = -1; }
+    if (!e || !e.alive || e.dying) return;
+    if (gen !== undefined && (e.shapeGen || 0) !== gen) return;
+    e.noReward = true; e.health = -1;
   },
 
   boom: function (x, y, color, n, spd) {
@@ -3165,7 +3207,7 @@ function killEntity(e) {
     World.boom(e.x, e.y, e.color, e.shapeKey === 'alphaPentagon' ? 28 : 9,
                e.shapeKey === 'alphaPentagon' ? 20 : 12);
     if (!e.noReward && killer) onKill(killer, e);
-    if (hasNet() && Net.active && killer && killer.isPlayer) Net.sendShapeKill(e.shapeIdx);
+    if (hasNet() && Net.active && killer && killer.isPlayer) Net.sendShapeKill(e.shapeIdx, e.shapeGen || 0);
   } else if (e.type === T_PROJ) {
     World.boom(e.x, e.y, e.color, 4, 7);
     if (e.sub === P_DRONE || e.sub === P_NECRO || e.sub === P_MINION || e.sub === P_SWARM) {

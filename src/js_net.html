@@ -27,7 +27,9 @@ var NET_F_FIRING = 1, NET_F_REPEL = 2, NET_F_DEAD = 4, NET_F_SPIN = 8;
 var PUBLIC_ROOM = 'public';
 
 var HOLD_MS = 2500;        // 수신 채널을 서버에 붙잡아 둘 시간
-var CORRECT_TIME = 0.18;   // 예측 오차를 흡수하는 시간(초)
+var CORRECT_TIME = 0.18;   // 느린 경로(Apps Script)에서 예측 오차를 흡수하는 시간(초)
+var FRESH_MS = 40;         // 이보다 신선하면 예측하지 않고 받은 값을 그대로 쓴다
+var FRESH_CORRECT = 0.05;  // 직통일 때의 짧은 보정 시간
 var SNAP_DIST = 900;       // 이보다 멀면 보정 대신 순간이동
 
 var Net = {
@@ -39,6 +41,7 @@ var Net = {
   rtt: 0, rttN: 0, lastOk: 0, errors: 0, backoff: 0,
   seed: 1, host: '', isHost: false, peerCount: 1,
   sinceServer: 0, serverNow: 0,
+  members: [], serverMe: '', lastOkAt: 0,
   seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
   lastSig: Object.create(null),
   wantBots: 0, onError: null, joinCb: null,
@@ -169,7 +172,7 @@ var Net = {
     this.outEvents.push([++this.seq, code]);
     if (this.outEvents.length > 30) this.outEvents.shift();
   },
-  sendShapeKill: function (idx) { if (this.active) this.event('s' + idx); },
+  sendShapeKill: function (idx, gen) { if (this.active) this.event('s' + idx + ':' + gen); },
   sendDeath: function (killerNetId) { if (this.active) this.event('d' + (killerNetId || '')); },
 
   /* ------------------------------------------------------------ 수신 */
@@ -179,6 +182,9 @@ var Net = {
       if (this.joinCb) { var cb = this.joinCb; this.joinCb = null; cb(res.seed); }
     }
     this.serverNow = res.t || 0;
+    this.members = res.mem || [];
+    this.serverMe = res.me || '';
+    this.lastOkAt = performance.now();
     this.host = res.host || this.id;
     var wasHost = this.isHost;
     this.isHost = (this.host === this.id);
@@ -258,7 +264,8 @@ var Net = {
       if (seq > maxSeq) maxSeq = seq;
       var c = code.charAt(0), arg = code.slice(1);
       if (c === 's') {
-        World.killShapeSlot(+arg);
+        var sp = arg.split(':');
+        World.killShapeSlot(+sp[0], sp.length > 1 ? +sp[1] : undefined);
       } else if (c === 'd') {
         var victim = this.peers[netId];
         if (arg === this.id && World.player && World.player.alive && victim) {
@@ -373,17 +380,27 @@ function decodeTank(e, s, ageMs) {
   e.mvx = ((mv >> 8) - 100) / 100;
   e.mvy = ((mv & 255) - 100) / 100;
 
-  /* 받은 상태를 "지금"까지 원본 물리로 앞당긴다 */
-  var ticks = (ageMs / 1000) * TPS;
-  fastForward(s[3], s[4], s[6] / 100, s[7] / 100, e.mvx, e.mvy, e.movementSpeed, ticks, _fw);
+  var tx, ty, correct;
+  if (ageMs <= FRESH_MS) {
+    /* WebRTC 직통 - 방금 만들어진 값이다. 예측하면 오히려 틀어지므로 그대로 쓴다. */
+    tx = s[3]; ty = s[4];
+    e.vx = s[6] / 100; e.vy = s[7] / 100;
+    correct = FRESH_CORRECT;
+  } else {
+    /* Apps Script 경유 - 수백 ms 전 값이라 원본 물리로 "지금"까지 앞당긴다 */
+    var ticks = (ageMs / 1000) * TPS;
+    fastForward(s[3], s[4], s[6] / 100, s[7] / 100, e.mvx, e.mvy, e.movementSpeed, ticks, _fw);
+    tx = _fw.x; ty = _fw.y;
+    e.vx = _fw.vx; e.vy = _fw.vy;
+    correct = CORRECT_TIME;
+  }
 
-  e.vx = _fw.vx; e.vy = _fw.vy;
-  var dx = _fw.x - e.x, dy = _fw.y - e.y;
+  var dx = tx - e.x, dy = ty - e.y;
   if (dx * dx + dy * dy > SNAP_DIST * SNAP_DIST) {
-    e.x = _fw.x; e.y = _fw.y; e.px = e.x; e.py = e.y;
+    e.x = tx; e.y = ty; e.px = e.x; e.py = e.y;
     e.corrX = e.corrY = 0; e.corrT = 0;
   } else {
-    e.corrX = dx; e.corrY = dy; e.corrT = CORRECT_TIME;
+    e.corrX = dx; e.corrY = dy; e.corrT = correct;
   }
 }
 
@@ -513,7 +530,8 @@ var LocalTransport = {
     if (live.length <= 1) fresh = true;
     live.sort();
     localStorage.setItem(mkey, live.join(','));
-    return { t: now, seed: Number(seed), p: players, host: live[0] || p.i, n: live.length, fresh: fresh };
+    return { t: now, seed: Number(seed), p: players, host: live[0] || p.i, n: live.length,
+             fresh: fresh, mem: live, me: p.i };
   }
 };
 </script>

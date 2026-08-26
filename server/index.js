@@ -13,7 +13,7 @@
  */
 'use strict';
 const http = require('http');
-const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 const { Room, TICK_MS } = require('./room');
@@ -155,10 +155,36 @@ process.on('uncaughtException', (err) => {
   console.error('uncaught:', err && err.stack || err);   // 죽지 않고 버틴다
 });
 
+/** 같은 와이파이의 다른 기기가 접속할 주소를 찾는다 */
+function lanAddresses() {
+  const out = [];
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    for (const ni of ifaces[name] || []) {
+      if (ni.family === 'IPv4' && !ni.internal) out.push(ni.address);
+    }
+  }
+  return out;
+}
+
 server.listen(PORT, () => {
-  console.log(`Diep Arena 서버 :${PORT}  (봇 ${BOTS} · 도형 ${SHAPES} · ${Math.round(1000 / TICK_MS)}tps)`);
-  console.log(`  게임      http://localhost:${PORT}/`);
-  console.log(`  상태확인  http://localhost:${PORT}/health`);
+  console.log('');
+  console.log(`  Diep Arena 서버가 떴습니다  (봇 ${BOTS} · 도형 ${SHAPES} · ${Math.round(1000 / TICK_MS)}tps)`);
+  console.log('');
+  console.log(`  이 PC 에서       http://localhost:${PORT}/`);
+  const lan = lanAddresses();
+  if (lan.length) {
+    console.log('');
+    console.log('  같은 와이파이의 아이패드/휴대폰에서 아래 주소를 여세요:');
+    for (const ip of lan) console.log(`      http://${ip}:${PORT}/`);
+    console.log('');
+    console.log('  (안 열리면 PC 방화벽에서 이 포트를 허용해야 합니다)');
+  } else {
+    console.log('  랜 주소를 찾지 못했습니다. 네트워크 연결을 확인하세요.');
+  }
+  console.log('');
+  console.log(`  상태 확인        http://localhost:${PORT}/health`);
+  console.log('');
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

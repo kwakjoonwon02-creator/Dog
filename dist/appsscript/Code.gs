@@ -138,7 +138,9 @@ function sync(p) {
   return {
     t: Date.now(), seed: seed, p: out.players,
     host: out.live[0] || id, n: out.live.length,
-    held: spins * HOLD_STEP
+    held: spins * HOLD_STEP,
+    mem: out.live,          // 진단용 - 서버가 보고 있는 참가자 목록
+    me: id                  // 서버가 인식한 내 id (sanitize 결과)
   };
 }
 
