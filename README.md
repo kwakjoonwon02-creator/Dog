@@ -37,37 +37,52 @@ HUD 왼쪽 위에 `직통 N명 · Nms` 로 표시됩니다.
 
 ## 1. 배포 방법
 
-### 방법 A — 편집기에 붙여넣기 (권장)
+### 방법 A — 파일 2개만 붙여넣기 (권장)
+
+`dist/appsscript/` 에 **합쳐 놓은 배포본**이 있습니다. `src/` 의 12개 파일을 하나씩
+옮길 필요 없이 2개만 붙여넣으면 됩니다.
 
 1. <https://script.google.com> 에서 **새 프로젝트** 생성
-2. 아래 파일들을 그대로 만들어 넣습니다. **이름이 정확해야 합니다.**
-
-   | Apps Script 편집기에서 만들 파일 | 종류 | 내용을 가져올 곳 |
-   |---|---|---|
-   | `Code.gs` | 스크립트 | `src/Code.gs` |
-   | `index` | HTML | `src/index.html` |
-   | `styles` | HTML | `src/styles.html` |
-   | `js_data` | HTML | `src/js_data.html` |
-   | `js_core` | HTML | `src/js_core.html` |
-   | `js_client` | HTML | `src/js_client.html` |
-   | `js_rtc` | HTML | `src/js_rtc.html` |
-   | `js_ws` | HTML | `src/js_ws.html` |
-   | `js_net` | HTML | `src/js_net.html` |
-   | `js_world` | HTML | `src/js_world.html` |
-   | `js_render` | HTML | `src/js_render.html` |
-   | `js_main` | HTML | `src/js_main.html` |
-
-   > HTML 파일은 `파일 → +` → **HTML** 로 만들고, 이름에 `.html` 은 붙이지 않습니다.
-   > (편집기가 자동으로 붙입니다)
-
-3. **배포 → 새 배포 → 유형: 웹 앱**
+2. 기본으로 있는 `Code.gs` 내용을 지우고
+   [`dist/appsscript/Code.gs`](./dist/appsscript/Code.gs) 를 통째로 붙여넣기
+3. `파일 → +` → **HTML** 로 `index` 를 만들고 (이름에 `.html` 은 붙이지 않습니다)
+   [`dist/appsscript/index.html`](./dist/appsscript/index.html) 를 통째로 붙여넣기
+4. **배포 → 새 배포 → 유형: 웹 앱**
    * 실행 계정: **나**
    * 액세스 권한: **모든 사용자** ← 공용 방을 쓰려면 필수
-4. 나온 `/exec` 주소를 아이패드/PC 브라우저로 엽니다.
+5. 나온 `/exec` 주소를 아이패드/PC 브라우저로 엽니다.
    **이 주소를 받은 사람은 모두 같은 공용 방에 들어갑니다.** 방 이름을 정할 필요가 없습니다.
 
 > 코드를 고친 뒤에는 **배포 → 배포 관리 → 편집(연필) → 버전: 새 버전 → 배포**를 해야
 > 반영됩니다. 새 배포를 만들면 주소가 바뀌니 주의하세요.
+
+배포본을 다시 만들려면:
+
+```bash
+python3 tools/build_appsscript.py
+```
+
+<details>
+<summary>파일을 나눠서 넣고 싶다면 (clasp 로 관리할 때)</summary>
+
+`src/` 의 파일을 이름 그대로 만들면 됩니다. HTML 파일은 확장자를 빼고 만듭니다.
+
+| Apps Script 편집기 | 종류 | 원본 |
+|---|---|---|
+| `Code.gs` | 스크립트 | `src/Code.gs` |
+| `index` | HTML | `src/index.html` |
+| `styles` | HTML | `src/styles.html` |
+| `js_data` | HTML | `src/js_data.html` |
+| `js_core` | HTML | `src/js_core.html` |
+| `js_client` | HTML | `src/js_client.html` |
+| `js_rtc` | HTML | `src/js_rtc.html` |
+| `js_net` | HTML | `src/js_net.html` |
+| `js_ws` | HTML | `src/js_ws.html` |
+| `js_world` | HTML | `src/js_world.html` |
+| `js_render` | HTML | `src/js_render.html` |
+| `js_main` | HTML | `src/js_main.html` |
+
+</details>
 
 ### 방법 B — clasp
 
@@ -218,7 +233,10 @@ python3 tools/gen_data.py /tmp/diepcustom > src/js_data.html
 ## 7. 개발
 
 ```bash
-# Apps Script 없이 브라우저에서 바로 테스트할 단일 파일 만들기
+# Apps Script 붙여넣기용 2파일 배포본
+python3 tools/build_appsscript.py
+
+# Apps Script 없이 브라우저에서 바로 테스트할 단일 파일
 python3 tools/build_standalone.py > dist/game.html
 # dist/game.html 을 브라우저로 열면 됩니다.
 # 공용 방은 '이 브라우저 안에서만' 전송으로 동작하므로 탭 두 개를 띄우면 시험됩니다.
@@ -261,9 +279,12 @@ server/
 deploy/           systemd / Caddy / nginx / Cloud Run
 tools/
   gen_data.py          diepcustom -> js_data.html
-  build_standalone.py  Apps Script 템플릿 -> 단일 HTML
+  build_appsscript.py  src/ -> dist/appsscript/ (붙여넣기용 2파일)
+  build_standalone.py  src/ -> 단일 HTML (인라이너는 위와 공유)
   check_js.sh          문법 검사
-  test.mjs             자동 테스트
+  test.mjs             Apps Script 폴링 테스트
+  test_rtc.mjs         WebRTC 직통 테스트
+  test_ws.mjs          WebSocket 서버 테스트
 ```
 
 ---

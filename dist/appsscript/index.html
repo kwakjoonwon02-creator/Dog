@@ -1,0 +1,4408 @@
+<!-- 이 파일은 tools/build_appsscript.py 가 만든 것입니다.
+     원본은 src/ 이며, 고칠 때는 src/ 를 고치고 다시 생성하세요. -->
+<!-- Diep Arena :: Google Apps Script Web App -->
+<script>
+  window.BOOT_SCORES = <?!= bootScores ?>;
+  window.EXEC_URL = "<?!= execUrl ?>";
+</script>
+<style>/* diep.io 배치를 그대로 따른 HUD
+   좌상단 진화트리 / 우상단 순위표 / 좌하단 스탯 / 하단중앙 점수·레벨 / 우하단 미니맵 */
+
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body {
+  width:100%; height:100%; overflow:hidden; background:#0a0b0d;
+  font-family:"Ubuntu","Trebuchet MS",-apple-system,BlinkMacSystemFont,
+              "Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;
+  font-weight:700; color:#fff;
+  -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+  overscroll-behavior:none; touch-action:none; -webkit-text-size-adjust:100%;
+}
+
+#stageWrap { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#0a0b0d; }
+#stage { position:relative; overflow:hidden; touch-action:none; box-shadow:0 0 0 1px #1c1f24; }
+#game { display:block; width:100%; height:100%; touch-action:none; }
+.hidden { display:none !important; }
+
+#hud {
+  position:absolute; inset:0; pointer-events:none;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+#hud button, #hud .ut, #hud .stat { pointer-events:auto; }
+
+/* ---------------- 순위표 (우상단) ---------------- */
+#lb { position:absolute; top:10px; right:10px; width:168px; }
+.lb-title {
+  text-align:center; font-size:17px; margin-bottom:5px;
+  -webkit-text-stroke:3.5px rgba(0,0,0,.42); paint-order:stroke fill;
+}
+.lb-row {
+  position:relative; height:17px; margin:3px 0; border-radius:9px;
+  background:rgba(0,0,0,.30); overflow:hidden;
+}
+.lb-row i { position:absolute; inset:0 auto 0 0; border-radius:9px; background:#00B2E1; }
+.lb-row span {
+  position:relative; display:block; font-size:10.5px; line-height:17px; padding:0 7px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  -webkit-text-stroke:2.6px rgba(0,0,0,.45); paint-order:stroke fill;
+}
+
+/* ---------------- 스탯 (좌하단) ---------------- */
+#statsPanel { position:absolute; left:10px; bottom:92px; width:186px; }
+#statsPanel.dim { opacity:.45; }
+.stat {
+  position:relative; height:23px; margin-top:4px; border-radius:12px; cursor:pointer;
+  background:rgba(0,0,0,.42); overflow:hidden;
+}
+.stat i { position:absolute; inset:0 auto 0 0; width:0; border-radius:12px; transition:width .1s linear; }
+.stat b, .stat u {
+  position:absolute; top:0; line-height:23px; font-size:11px; text-decoration:none;
+  -webkit-text-stroke:2.6px rgba(0,0,0,.5); paint-order:stroke fill;
+}
+.stat b { left:8px; }
+.stat u { right:7px; }
+.stat.full { opacity:.6; }
+.stat:active { transform:translateY(1px); }
+
+/* ---------------- 진화 트리 (좌상단) ---------------- */
+#upgradeTree { position:absolute; left:10px; top:10px; width:290px; }
+#utRows { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+.ut {
+  position:relative; height:72px; border-radius:6px; cursor:pointer; overflow:hidden;
+  border:3px solid rgba(0,0,0,.28); box-shadow:0 3px 0 rgba(0,0,0,.25);
+}
+.ut canvas { position:absolute; inset:0; width:100%; height:100%; }
+.ut span {
+  position:absolute; left:0; right:0; bottom:3px; text-align:center; font-size:10px;
+  -webkit-text-stroke:2.6px rgba(0,0,0,.5); paint-order:stroke fill; pointer-events:none;
+}
+.ut:active { transform:translateY(2px); box-shadow:0 1px 0 rgba(0,0,0,.25); }
+
+/* ---------------- 점수 / 레벨 (하단 중앙) ---------------- */
+#bottom { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); width:min(430px,72%); }
+.bar { position:relative; height:17px; border-radius:9px; background:rgba(0,0,0,.42); margin-top:5px; overflow:hidden; }
+.bar i { position:absolute; inset:0 auto 0 0; width:0; border-radius:9px; transition:width .15s linear; }
+.bar span {
+  position:relative; display:block; text-align:center; font-size:11px; line-height:17px;
+  -webkit-text-stroke:2.8px rgba(0,0,0,.5); paint-order:stroke fill;
+}
+.bar.score i { background:#43FF91; }
+.bar.level { height:21px; border-radius:11px; }
+.bar.level i { background:#FFDE43; border-radius:11px; }
+.bar.level span { font-size:12.5px; line-height:21px; }
+#nameTag {
+  text-align:center; font-size:19px; margin-top:5px;
+  -webkit-text-stroke:4px rgba(0,0,0,.45); paint-order:stroke fill;
+}
+
+/* ---------------- 미니맵 ---------------- */
+#minimapWrap { position:absolute; right:10px; bottom:10px; border:2px solid rgba(0,0,0,.3); border-radius:3px; overflow:hidden; }
+#minimap { display:block; width:140px; height:140px; }
+
+/* ---------------- 터치 ---------------- */
+#touchUI { position:absolute; inset:0; pointer-events:none; }
+.stick {
+  position:absolute; width:112px; height:112px; margin:-56px 0 0 -56px; border-radius:50%;
+  border:2px solid rgba(255,255,255,.26); background:rgba(255,255,255,.05); opacity:0; transition:opacity .1s;
+}
+.stick.on { opacity:1; }
+.stick i { position:absolute; left:50%; top:50%; width:48px; height:48px; margin:-24px 0 0 -24px;
+  border-radius:50%; background:rgba(255,255,255,.32); }
+
+#quickBtns { position:absolute; right:10px; top:50%; transform:translateY(-50%); display:flex; flex-direction:column; gap:6px; }
+.qb {
+  width:48px; height:42px; border:none; border-radius:8px; background:rgba(0,0,0,.4);
+  color:#fff; font-size:10px; font-weight:700; line-height:1.15; cursor:pointer;
+  box-shadow:0 3px 0 rgba(0,0,0,.3); font-family:inherit;
+}
+.qb.act { background:#43FF91; color:#0d3320; }
+.qb:active { transform:translateY(2px); box-shadow:0 1px 0 rgba(0,0,0,.3); }
+
+#perf { position:absolute; left:10px; top:10px; font-size:11px; opacity:.55; font-variant-numeric:tabular-nums; }
+#upgradeTree:not(.hidden) ~ #perf { top:auto; bottom:12px; left:206px; }
+
+#toast {
+  position:absolute; left:50%; top:14%; transform:translateX(-50%);
+  padding:8px 18px; border-radius:20px; background:rgba(0,0,0,.55); font-size:14px;
+  opacity:0; transition:opacity .2s; white-space:nowrap;
+}
+#toast.on { opacity:1; }
+
+/* ---------------- 오버레이 화면 ---------------- */
+#menu, #dead, #settings {
+  position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  background:rgba(8,9,12,.86); z-index:10; padding:16px; overflow:auto;
+}
+.panel {
+  width:min(480px,100%); background:#15191f; border:1px solid #252b33; border-radius:14px;
+  padding:22px; text-align:center; box-shadow:0 18px 50px rgba(0,0,0,.6);
+}
+.panel h1 { font-size:36px; letter-spacing:2px; }
+.panel h1 span { color:#00B2E1; }
+.panel h2 { font-size:23px; margin-bottom:12px; }
+.sub { font-size:11px; opacity:.5; margin:5px 0 16px; font-weight:600; }
+
+#nameInput, #roomInput, #wsInput {
+  width:100%; padding:12px 14px; font-size:16px; border-radius:9px; border:1px solid #2b323b;
+  background:#0d1115; color:#fff; text-align:center; font-family:inherit; font-weight:700;
+}
+#roomInput { padding:9px; font-size:14px; margin-top:3px; }
+#wsInput { padding:9px; font-size:12px; margin-top:6px; }
+#nameInput:focus, #roomInput:focus, #wsInput:focus { outline:none; border-color:#00B2E1; }
+
+#roomStatus {
+  margin-top:12px; font-size:12px; font-weight:700; color:#8b97a6;
+  padding:9px; border-radius:8px; background:#10151b; border:1px solid #232a33;
+}
+#roomStatus b { color:#43FF91; }
+#roomStatus.off b { color:#F14E54; }
+
+.panel button#liveBtn, .panel button#againBtn, .panel button#closeSet {
+  width:100%; margin-top:12px; padding:14px; font-size:17px; font-weight:800; border:none;
+  border-radius:9px; background:#00B2E1; color:#04222c; cursor:pointer; font-family:inherit;
+  box-shadow:0 4px 0 #0089ad;
+}
+.panel button.ghost {
+  width:100%; margin-top:8px; padding:11px; font-size:14px; font-weight:700; border:none;
+  border-radius:9px; background:#232a33; color:#aab4c0; cursor:pointer; font-family:inherit;
+}
+.panel button:active { transform:translateY(2px); box-shadow:none; }
+
+.opts { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+.opts label { font-size:11px; text-align:left; opacity:.7; font-weight:600; }
+.opts select {
+  width:100%; margin-top:3px; padding:9px; border-radius:8px; border:1px solid #2b323b;
+  background:#0d1115; color:#fff; font-size:13px; font-family:inherit; font-weight:600;
+}
+
+.note { margin-top:12px; font-size:10.5px; line-height:1.7; opacity:.5; font-weight:500; text-align:left; }
+.note b { color:#FFE869; opacity:.85; }
+.help { margin-top:12px; font-size:10.5px; line-height:1.7; opacity:.45; font-weight:500; text-align:left; }
+.help b { color:#FFE869; opacity:.85; }
+.hs { margin-top:12px; font-size:11px; opacity:.55; text-align:left; font-weight:600; }
+.hs div { display:flex; justify-content:space-between; padding:2px 0; }
+
+#deadStats { font-size:13px; line-height:1.9; opacity:.85; margin-bottom:6px; font-weight:600; }
+#deadStats b { color:#FFE869; font-size:22px; }
+
+@media (max-width:560px) {
+  #statsPanel { width:150px; bottom:80px; }
+  #upgradeTree { width:222px; }
+  #minimap { width:104px; height:104px; }
+  .panel h1 { font-size:27px; }
+  #lb { width:140px; }
+}
+</style>
+
+<div id="stageWrap">
+  <div id="stage">
+    <canvas id="game"></canvas>
+
+    <!-- ============================ HUD ============================ -->
+    <div id="hud" class="hidden">
+      <!-- 좌상단: 탱크 진화 -->
+      <div id="upgradeTree" class="hidden">
+        <div id="utRows"></div>
+      </div>
+
+      <!-- 우상단: 순위표 -->
+      <div id="lb">
+        <div class="lb-title">Scoreboard</div>
+        <div id="lbRows"></div>
+      </div>
+
+      <!-- 좌하단: 스탯 -->
+      <div id="statsPanel"></div>
+
+      <!-- 하단 중앙: 점수 / 레벨 -->
+      <div id="bottom">
+        <div class="bar score"><i id="scoreFill"></i><span id="scoreText">Score: 0</span></div>
+        <div class="bar level"><i id="levelFill"></i><span id="levelText">Lv 1 Tank</span></div>
+        <div id="nameTag">unnamed</div>
+      </div>
+
+      <!-- 우하단: 미니맵 -->
+      <div id="minimapWrap"><canvas id="minimap" width="160" height="160"></canvas></div>
+
+      <div id="touchUI" class="hidden">
+        <div id="stickL" class="stick"><i></i></div>
+        <div id="stickR" class="stick"><i></i></div>
+      </div>
+
+      <div id="quickBtns">
+        <button class="qb" id="btnAutoFire" type="button">AUTO<br>FIRE</button>
+        <button class="qb" id="btnAutoSpin" type="button">AUTO<br>SPIN</button>
+        <button class="qb" id="btnFull" type="button">전체<br>화면</button>
+        <button class="qb" id="btnMenu" type="button">설정</button>
+      </div>
+
+      <div id="perf"></div>
+      <div id="toast"></div>
+    </div>
+
+    <!-- ========================== 시작 화면 ========================== -->
+    <div id="menu">
+      <div class="panel">
+        <h1>DIEP <span>ARENA</span></h1>
+        <p class="sub">ABCxFF/diepcustom 데이터 기반 · Google Apps Script 단독 구동</p>
+
+        <input id="nameInput" maxlength="16" placeholder="닉네임" autocomplete="off"
+               autocorrect="off" autocapitalize="off" spellcheck="false">
+
+        <div id="roomStatus">공용 방 확인 중…</div>
+
+        <button id="liveBtn" type="button">실시간 서버 접속</button>
+        <input id="wsInput" maxlength="120" placeholder="wss://내서버주소" autocomplete="off"
+               autocorrect="off" autocapitalize="off" spellcheck="false">
+
+        <button id="playBtn" class="ghost" type="button">공용 방 입장 (Apps Script · 느림)</button>
+        <button id="soloBtn" class="ghost" type="button">혼자 연습하기</button>
+
+        <div class="opts">
+          <label>봇 수
+            <select id="botSel">
+              <option value="0">없음</option>
+              <option value="4">4</option>
+              <option value="8" selected>8</option>
+              <option value="12">12</option>
+              <option value="18">18</option>
+            </select>
+          </label>
+          <label>화면 비율
+            <select id="ratioSel">
+              <option value="ipad">아이패드 4:3</option>
+              <option value="ipadpro">아이패드 프로 4.3:3</option>
+              <option value="wide">16:10</option>
+              <option value="hd">16:9</option>
+              <option value="fill">꽉 채우기</option>
+            </select>
+          </label>
+          <label>화질
+            <select id="qualSel">
+              <option value="2">고화질 (Retina)</option>
+              <option value="1.5">균형</option>
+              <option value="1">성능 우선</option>
+            </select>
+          </label>
+        </div>
+
+        <p class="note">
+          <b>실시간 서버</b>는 server/ 를 VPS 나 Cloud Run 에 올린 주소입니다. WebSocket 이라
+          20~50ms 로 진짜 실시간입니다. 서버가 게임 페이지도 같이 주므로 그 주소를 바로 열면
+          이 칸이 자동으로 채워집니다.<br><br>
+          <b>공용 방</b>은 Apps Script 만으로 도는 대체 경로입니다. 왕복이 400~1500ms 라
+          상대 움직임이 늦게 보입니다. 방화벽 때문에 서버에 못 붙을 때 쓰세요.<br><br>
+          이 주소를 연 사람은 모두 <b>같은 공용 방</b>에 들어갑니다. 방 이름은 없습니다.
+          Apps Script 는 WebSocket 을 못 쓰므로 요청을 항상 2개 물려두는 방식으로
+          지연을 RTT 수준까지 낮췄고, 내 탱크와 내 탄환은 100% 로컬에서 돌아가
+          조작 지연은 0 입니다. 봇은 가장 먼저 들어온 사람(호스트)이 굴립니다.
+        </p>
+
+        <div class="help">
+          <b>PC</b> 이동 WASD/방향키 · 조준 마우스 · 발사 좌클릭/스페이스 · 드론 밀기 우클릭<br>
+          자동발사 E · 자동회전 C · 스탯 1~8 · 진화 Y U I O H J K L<br>
+          <b>아이패드</b> 왼쪽 드래그 이동 · 오른쪽 드래그 조준+발사 · 버튼으로 스탯/진화 선택
+        </div>
+
+        <div id="hsBox" class="hs"></div>
+      </div>
+    </div>
+
+    <!-- ========================== 사망 화면 ========================== -->
+    <div id="dead" class="hidden">
+      <div class="panel">
+        <h2>You were destroyed</h2>
+        <div id="deadStats"></div>
+        <button id="againBtn" type="button">다시 시작</button>
+        <button id="menuBtn" class="ghost" type="button">메뉴로</button>
+      </div>
+    </div>
+
+    <!-- ============================ 설정 ============================ -->
+    <div id="settings" class="hidden">
+      <div class="panel">
+        <h2>설정</h2>
+        <div class="opts">
+          <label>화면 비율<select id="ratioSel2"></select></label>
+          <label>화질<select id="qualSel2"></select></label>
+          <label>격자<select id="gridSel"><option value="1">켜기</option><option value="0">끄기</option></select></label>
+          <label>FPS/핑<select id="fpsSel"><option value="1">켜기</option><option value="0">끄기</option></select></label>
+          <label>멀티 전송<select id="transSel">
+            <option value="auto">자동</option>
+            <option value="gas">google.script.run</option>
+            <option value="fetch">fetch (더 빠를 수 있음)</option>
+            <option value="local">이 브라우저 안에서만</option>
+          </select></label>
+        </div>
+        <button id="closeSet" type="button">닫기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===========================================================================
+// ABCxFF/diepcustom (AGPL-3.0) 에서 추출한 게임 데이터
+//   https://github.com/ABCxFF/diepcustom
+// tools/gen_data.py 가 생성 - 직접 수정하지 말 것
+// ===========================================================================
+'use strict';
+
+/* src/Const/Enums.ts :: ColorsHexCode */
+var COLOR = {
+  Border: '#555555',
+  Barrel: '#999999',
+  Tank: '#00B2E1',
+  TeamBlue: '#00B2E1',
+  TeamRed: '#F14E54',
+  TeamPurple: '#BF7FF5',
+  TeamGreen: '#00E16E',
+  Shiny: '#8AFF69',
+  EnemySquare: '#FFE869',
+  EnemyTriangle: '#FC7677',
+  EnemyPentagon: '#768DFC',
+  EnemyCrasher: '#F177DD',
+  Neutral: '#FFE869',
+  ScoreboardBar: '#43FF91',
+  Box: '#BBBBBB',
+  EnemyTank: '#F14E54',
+  NecromancerSquare: '#FCC376',
+  Fallen: '#C0C0C0'
+};
+
+/* src/config.ts */
+var MAX_PLAYER_LEVEL = 45;   // config.ts :: maxPlayerLevel
+var TPS = 25;                // config.ts :: tps (1000 / mspt, mspt = 40)
+var SHINY_CHANCE = 1 / 1000000;  // config.ts :: shinyChance
+
+/* src/Native/Arena.ts :: updateBounds(22300, 22300) - 원점 중심 */
+var ARENA_SIZE = 22300;
+
+/* src/Misc/ShapeManager.ts :: wantedShapes */
+var WANTED_SHAPES = 1000;
+
+/* src/Const/Enums.ts :: Stat enum 순서 */
+var STAT_NAMES = ['Movement Speed','Reload','Bullet Damage','Bullet Penetration',
+                 'Bullet Speed','Body Damage','Max Health','Health Regen'];
+
+/* src/Const/Enums.ts :: levelToScoreTable */
+var levelToScoreTable = (function () {
+  var t = new Array(MAX_PLAYER_LEVEL).fill(0);
+  for (var i = 1; i < MAX_PLAYER_LEVEL; ++i) {
+    t[i] = t[i - 1] + (40 / 9 * Math.pow(1.06, i - 1) * Math.min(31, i));
+  }
+  return t;
+})();
+function levelToScore(level) {
+  if (level >= MAX_PLAYER_LEVEL) return levelToScoreTable[MAX_PLAYER_LEVEL - 1];
+  if (level <= 0) return 0;
+  return levelToScoreTable[level - 1];
+}
+/* src/Native/Camera.ts :: ClientCamera.calculateStatCount */
+function calculateStatCount(level) {
+  if (level <= 0) return 0;
+  if (level <= 28) return level - 1;
+  return Math.floor(level / 3) + 18;
+}
+/* src/Native/Camera.ts :: setFieldFactor */
+function cameraFOV(fieldFactor, level) {
+  return (0.55 * fieldFactor) / Math.pow(1.01, (level - 1) / 2);
+}
+
+/* src/Entity/Shape/*.ts - health / size / sides / damagePerTick / scoreReward
+   absorbtionFactor / pushFactor / BASE_ROTATION,ORBIT,VELOCITY               */
+var SQRT1_2 = Math.SQRT1_2;
+var SHAPES = {
+  square:        {name:'Square',        hp:10,   size:55*SQRT1_2,  sides:4, dmg:2, score:10,   absorb:1,    push:8,  rot:0.01,  orbit:0.005,  vel:1,   color:'EnemySquare'},
+  triangle:      {name:'Triangle',      hp:30,   size:55*SQRT1_2,  sides:3, dmg:2, score:25,   absorb:1,    push:8,  rot:0.01,  orbit:0.005,  vel:1,   color:'EnemyTriangle'},
+  pentagon:      {name:'Pentagon',      hp:100,  size:75*SQRT1_2,  sides:5, dmg:3, score:130,  absorb:0.5,  push:11, rot:0.005, orbit:0.0025, vel:0.5, color:'EnemyPentagon'},
+  alphaPentagon: {name:'Alpha Pentagon',hp:3000, size:200*SQRT1_2, sides:5, dmg:5, score:3000, absorb:0.05, push:11, rot:0.005, orbit:0.0025, vel:0.5, color:'EnemyPentagon'},
+  crasher:       {name:'Crasher',       hp:10,   size:35*SQRT1_2,  sides:3, dmg:2, score:15,   absorb:2,    push:8,  rot:0.01,  orbit:0.005,  vel:1,   color:'EnemyCrasher', speed:2.602, view:2000},
+  bigCrasher:    {name:'Crasher',       hp:30,   size:55*SQRT1_2,  sides:3, dmg:2, score:25,   absorb:0.1,  push:12, rot:0.01,  orbit:0.005,  vel:1,   color:'EnemyCrasher', speed:2.64,  view:2000}
+};
+
+/* src/Entity/Tank/AutoTurret.ts :: AutoTurretDefinition (+ Addons.ts 미니 버전) */
+var AUTO_TURRET = {a:0,o:0,s:55,w:42*0.7,dl:0.01,rl:1,rc:0.3,
+  bu:{t:'bullet',sr:1,h:1,d:0.3,sp:1.2,sc:1,ll:1,af:1}};
+var AUTO_TURRET_MINI = {a:0,o:0,s:55,w:42*0.7,dl:0.01,rl:1,rc:0.3,
+  bu:{t:'bullet',sr:1,h:1,d:0.4,sp:1.2,sc:1,ll:1,af:1}};
+var AUTO_TURRET_BASE_SIZE = 25;      // AutoTurret.ts :: baseSize
+var AUTO_TURRET_ROT_OFFSET = 0.8;    // Addons.ts :: createAutoTurrets ROT_OFFSET
+var PASSIVE_ROTATION = 0.01;         // src/Entity/AI.ts :: AI.PASSIVE_ROTATION
+
+/* src/Entity/Tank/Projectile/Rocket.ts :: RocketBarrelDefinition */
+var ROCKET_BARREL = {a:Math.PI,o:0,s:70,w:36,dl:0,rl:0.15,rc:3.3,tz:1,tzd:0,
+  bu:{t:'bullet',sr:1,h:0.3,d:3/5,sp:1.5,sc:5,ll:0.1,af:1}};
+/* src/Entity/Tank/Projectile/Skimmer.ts :: SkimmerBarrelDefinition (+PI 로 2개) */
+var SKIMMER_BARREL = {a:0,o:0,s:70,w:42,dl:0,rl:0.35,rc:0,
+  bu:{t:'bullet',sr:1,h:0.3,d:3/5,sp:1.1,sc:1,ll:0.25,af:1}};
+var SKIMMER_BASE_ROTATION = 0.1;     // Skimmer.ts :: BASE_ROTATION
+/* src/Entity/Tank/Projectile/Minion.ts :: MinionBarrelDefinition */
+var MINION_BARREL = {a:0,o:0,s:85,w:50.4,dl:0,rl:1,rc:1,
+  bu:{t:'bullet',sr:1,h:0.4,d:0.4,sp:0.8,sc:1,ll:1,af:1}};
+var MINION_FOCUS_RADIUS = 800 * 800;   // Minion.ts :: FOCUS_RADIUS
+var DRONE_MAX_RESTING_RADIUS = 400 * 400;  // Drone.ts :: MAX_RESTING_RADIUS
+var DRONE_VIEW_RANGE = 900;            // Drone.ts :: ai.viewRange
+var SWARM_VIEW_RANGE = 2000;           // Swarm.ts :: ai.viewRange
+
+/* src/Entity/Tank/Addons.ts - createGuard(sides, sizeRatio, offsetAngle, radiansPerTick)
+   가드 색상은 Color.Border, 런처/프로나운스드는 Color.Barrel                     */
+var ADDONS = {
+  spike:        {guards:[[3,1.3,0,0.17],[3,1.3,Math.PI/3,0.17],[3,1.3,Math.PI/6,0.17],[3,1.3,Math.PI/2,0.17]]},
+  smasher:      {guards:[[6,1.15,0,0.1]]},
+  landmine:     {guards:[[6,1.15,0,0.1],[6,1.15,0,0.05]]},
+  autosmasher:  {guards:[[6,1.15,0,0.1]], turrets:1},
+  autoturret:   {turrets:1},
+  auto3:        {turretsRing:3},
+  auto5:        {turretsRing:5},
+  /* LauncherAddon: size = 65.5*SQRT2/50, width = 33.6/50, positionData.x = size/2, 사다리꼴 */
+  launcher:     {plate:{sizeRatio:65.5*Math.SQRT2/50, widthRatio:33.6/50, offsetRatio:65.5*Math.SQRT2/100, angle:0}},
+  /* PronouncedAddon: size = 50/50, width = 42/50, x = 40/50, angle = PI, 사다리꼴 */
+  pronounced:   {plate:{sizeRatio:50/50, widthRatio:42/50, offsetRatio:40/50, angle:Math.PI}}
+};
+
+/* src/Const/TankDefinitions.json - 전 탱크 정의 (원본 그대로)
+   n=name lvl=levelRequirement up=upgrades sp=speed ff=fieldFactor ab=absorbtionFactor
+   hp=maxHealth bd=bodyDamage bw=borderWidth pre/post=addon st=stat 표시명 b=barrels
+   포신 a=angle o=offset s=size w=width dl=delay rl=reload rc=recoil ds=distance
+        tz=isTrapezoid tzd=trapezoidDirection ad=barrelAddon dc=droneCount cd=canControlDrones
+   탄환 t=type sr=sizeRatio h=health d=damage sp=speed sc=scatterRate ll=lifeLength af=absorbtionFactor */
+var TANK_DEFS = [
+  {id:0,n:"Tank",lvl:0,up:[1,6,7,8,36],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}}]},
+  {id:1,n:"Twin",lvl:15,up:[3,4,13],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:95,w:42,dl:0,rl:1,rc:0.75,bu:{t:"bullet",sr:1,h:0.9,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:95,w:42,dl:0.5,rl:1,rc:0.75,bu:{t:"bullet",sr:1,h:0.9,d:0.65,sp:1,sc:1,ll:1,af:1}}]},
+  {id:2,n:"Triplet",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:80,w:42,dl:0.5,rl:1,rc:0.5,bu:{t:"bullet",sr:1,h:0.7,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:80,w:42,dl:0.5,rl:1,rc:0.5,bu:{t:"bullet",sr:1,h:0.7,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.5,bu:{t:"bullet",sr:1,h:0.7,d:0.6,sp:1,sc:1,ll:1,af:1}}]},
+  {id:3,n:"Triple Shot",lvl:30,up:[2,14,42],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:-0.785398,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:1,ll:1,af:1}}]},
+  {id:4,n:"Quad Tank",lvl:30,up:[5,40],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:3.141593,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}},{a:-1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}}]},
+  {id:5,n:"Octo Tank",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:-0.785398,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:-2.356194,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:2.356194,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:-1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}}]},
+  {id:6,n:"Sniper",lvl:15,up:[15,11,19,31],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:1.5,rc:3,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:7,n:"Machine Gun",lvl:15,up:[10,20,29],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:0.5,rc:1,tz:1,tzd:0,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:3,ll:1,af:1}}]},
+  {id:8,n:"Flank Guard",lvl:15,up:[9,4,13,41],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:0,s:80,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}}]},
+  {id:9,n:"Tri-Angle",lvl:30,up:[23,24],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:3.665191,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.617994,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}}]},
+  {id:10,n:"Destroyer",lvl:30,up:[25,49,54,55],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:71.4,dl:0,rl:4,rc:15,bu:{t:"bullet",sr:1,h:2,d:3,sp:0.7,sc:1,ll:1,af:0.1}}]},
+  {id:11,n:"Overseer",lvl:30,up:[12,17,26,33,48,52],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:-1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:4,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:4,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}}]},
+  {id:12,n:"Overlord",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:-1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:0,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:3.141593,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}}]},
+  {id:13,n:"Twin Flank",lvl:30,up:[18,48],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}}]},
+  {id:14,n:"Penta Shot",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:-0.785398,o:0,s:80,w:42,dl:0.66,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:80,w:42,dl:0.66,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:-0.392699,o:0,s:95,w:42,dl:0.33,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:0.392699,o:0,s:95,w:42,dl:0.33,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:110,w:42,dl:0,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}}]},
+  {id:15,n:"Assassin",lvl:30,up:[22,21],sp:1,ff:0.8,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:120,w:42,dl:0,rl:2,rc:3,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:17,n:"Necromancer",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:4,bw:15,claim:1,st:["Movement Speed","Drone Count","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:-1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:0,cd:1,bu:{t:"necrodrone",sr:1,h:2,d:0.42,sp:0.72,sc:1,ll:-1,af:1}},{a:1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:0,cd:1,bu:{t:"necrodrone",sr:1,h:2,d:0.42,sp:0.72,sc:1,ll:-1,af:1}}]},
+  {id:18,n:"Triple Twin",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:2.094395,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:2.094395,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:-2.094395,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:-2.094395,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}}]},
+  {id:19,n:"Hunter",lvl:30,up:[28,43],sp:1,ff:0.85,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:2.5,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}},{a:0,o:0,s:95,w:56.7,dl:0.2,rl:2.5,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}}]},
+  {id:20,n:"Gunner",lvl:30,up:[39,32,43],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-32,s:65,w:25.2,dl:0.5,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:32,s:65,w:25.2,dl:0.75,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:-17,s:85,w:25.2,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:17,s:85,w:25.2,dl:0.25,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}}]},
+  {id:21,n:"Stalker",lvl:45,up:[],sp:1,ff:0.8,ab:1,hp:50,sides:1,bw:15,inv:0.03,vs:0.23,vm:0.08,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:120,w:42,dl:0,rl:2,rc:3,tz:1,tzd:3.141593,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:22,n:"Ranger",lvl:45,up:[],sp:1,ff:0.7,ab:1,hp:50,sides:1,bw:15,post:"pronounced",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:120,w:42,dl:0,rl:2,rc:3,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:23,n:"Booster",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:3.926991,o:0,s:70,w:42,dl:0.66,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.356194,o:0,s:70,w:42,dl:0.66,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:3.665191,o:0,s:80,w:42,dl:0.33,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.617994,o:0,s:80,w:42,dl:0.33,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}}]},
+  {id:24,n:"Fighter",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:0,s:80,w:42,dl:0,rl:1.5,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.8,sp:1,sc:1,ll:1,af:1}},{a:-1.570796,o:0,s:80,w:42,dl:0,rl:1.5,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.8,sp:1,sc:1,ll:1,af:1}},{a:3.665191,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.617994,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}}]},
+  {id:25,n:"Hybrid",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:71.4,dl:0,rl:4,rc:15,bu:{t:"bullet",sr:1,h:2,d:3,sp:0.7,sc:1,ll:1,af:0.1}},{a:3.141593,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,bu:{t:"drone",sr:1,h:1.4,d:0.7,sp:1,sc:1,ll:-1,af:1}}]},
+  {id:26,n:"Manager",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,inv:0.03,vs:0,vm:0.08,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:70,w:42,dl:0,rl:3,rc:1,tz:1,tzd:0,dc:8,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}}]},
+  {id:28,n:"Predator",lvl:45,up:[],sp:1,ff:0.85,ab:1,hp:50,sides:1,bw:15,zoom:1,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:3,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}},{a:0,o:0,s:95,w:56.7,dl:0.2,rl:3,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}},{a:0,o:0,s:80,w:71.4,dl:0.4,rl:3,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}}]},
+  {id:29,n:"Sprayer",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0.5,rl:1,rc:0,bu:{t:"bullet",sr:0.7,h:1,d:0.1,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:0.5,rc:1,tz:1,tzd:0,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:3,ll:1,af:1}}]},
+  {id:31,n:"Trapper",lvl:30,up:[35,32,33,34,44],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}}]},
+  {id:32,n:"Gunner Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-16,s:75,w:21,dl:0.66,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:0,o:16,s:75,w:21,dl:0.33,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:0,s:60,w:54.6,dl:0,rl:3,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}}]},
+  {id:33,n:"Overtrapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}},{a:2.094395,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:1,bu:{t:"drone",sr:1,h:1.4,d:0.7,sp:1,sc:1,ll:-1,af:1}},{a:4.18879,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:1,bu:{t:"drone",sr:1,h:1.4,d:0.7,sp:1,sc:1,ll:-1,af:1}}]},
+  {id:34,n:"Mega Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:54.6,dl:0,rl:3.3,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:1.28,h:3.2,d:1.6,sp:2,sc:1,ll:8,af:1}}]},
+  {id:35,n:"Tri-Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:3.2,af:1}},{a:2.094395,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:3.2,af:1}},{a:4.18879,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:3.2,af:1}}]},
+  {id:36,n:"Smasher",lvl:30,up:[38,50,51],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"smasher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:38,n:"Landmine",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"landmine",inv:0.003,vs:0,vm:0.16,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:39,n:"Auto Gunner",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,post:"autoturret",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-32,s:65,w:25.2,dl:0.5,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:32,s:65,w:25.2,dl:0.75,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:-17,s:85,w:25.2,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:17,s:85,w:25.2,dl:0.25,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}}]},
+  {id:40,n:"Auto 5",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,post:"auto5",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:41,n:"Auto 3",lvl:30,up:[40,39],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,post:"auto3",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:42,n:"Spread Shot",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:1.308997,o:0,s:65,w:29.4,dl:0.833325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-1.308997,o:0,s:65,w:29.4,dl:0.833325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:1.047198,o:0,s:71,w:29.4,dl:0.666675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-1.047198,o:0,s:71,w:29.4,dl:0.666675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:77,w:29.4,dl:0.5,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-0.785398,o:0,s:77,w:29.4,dl:0.5,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0.523599,o:0,s:83,w:29.4,dl:0.333325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-0.523599,o:0,s:83,w:29.4,dl:0.333325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0.261799,o:0,s:89,w:29.4,dl:0.166675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-0.261799,o:0,s:89,w:29.4,dl:0.166675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}}]},
+  {id:43,n:"Streamliner",lvl:45,up:[],sp:1,ff:0.85,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:100,w:42,dl:0.2,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:90,w:42,dl:0.4,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:80,w:42,dl:0.6,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:70,w:42,dl:0.8,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}}]},
+  {id:44,n:"Auto Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"autoturret",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}}]},
+  {id:48,n:"Battleship",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:1.570796,o:-20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}},{a:4.712389,o:-20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,cd:1,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}},{a:4.712389,o:20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,cd:1,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}}]},
+  {id:49,n:"Annihilator",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:96.6,dl:0,rl:4,rc:17,bu:{t:"bullet",sr:1,h:2,d:3,sp:0.7,sc:1,ll:1,af:0.05}}]},
+  {id:50,n:"Auto Smasher",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"autosmasher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:51,n:"Spike",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,bd:2,post:"spike",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:52,n:"Factory",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:4,bw:15,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:70,w:42,dl:0,rl:3,rc:1,tz:1,tzd:0,dc:6,cd:1,bu:{t:"minion",sr:1,h:4,d:0.7,sp:0.56,sc:1,ll:-1,af:1}}]},
+  {id:54,n:"Skimmer",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,pre:"launcher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:80,w:71.4,dl:0,rl:4,rc:3,bu:{t:"skimmer",sr:1,h:3,d:1,sp:0.5,sc:1,ll:1.3,af:0.1}}]},
+  {id:55,n:"Rocketeer",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,pre:"launcher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:80,w:52.5,dl:0,rl:4,rc:3,tz:1,tzd:3.141593,bu:{t:"rocket",sr:1,h:5,d:1,sp:0.3,sc:1,ll:1,af:0.1}}]}
+];
+</script>
+
+<script>
+'use strict';
+/* =========================================================================
+   엔진 코어 - 수학 / 시드 난수 / 공간분할 / 상수
+   ★ 이 파일은 브라우저와 Node 서버가 함께 쓴다. DOM 을 참조하면 안 된다.
+   물리 단위는 전부 diepcustom 원본(틱 기준)을 그대로 쓰고,
+   초 단위로 환산할 때만 TPS 를 곱한다.
+   ========================================================================= */
+
+var PI = Math.PI, TAU = PI * 2;
+
+/* src/Const/Enums.ts :: Stat */
+var S_SPEED = 0, S_RELOAD = 1, S_DMG = 2, S_PEN = 3,
+    S_BSPEED = 4, S_BODY = 5, S_HP = 6, S_REGEN = 7;
+var STAT_COUNT = 8, MAX_STAT = 7;
+
+var ARENA_HALF = ARENA_SIZE / 2;          // 11150 (원점 중심)
+
+/* src/Entity/Object.ts :: applyPhysics - 매 틱 velocity * 0.9 */
+var FRICTION = 0.9;
+/* src/Entity/Tank/TankBody.ts :: baseSize */
+var BASE_SIZE = 50;
+
+/* 조정 가능한 값 (원본 그대로면 1) */
+var TUNE = {
+  botCount: 12,
+  shapeCount: WANTED_SHAPES,   // ShapeManager.wantedShapes = 1000 (원본 그대로)
+  arenaScale: 1,
+  regenOutOfCombat: 1,    // 1 = 원본 그대로
+  substep: 1 / 60
+};
+
+/* ------------------------------------------------------------------ 수학 */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function rndInt(a, b) { return (a + Math.random() * (b - a + 1)) | 0; }
+function angDiff(a, b) { var d = (b - a) % TAU; if (d > PI) d -= TAU; else if (d < -PI) d += TAU; return d; }
+function angLerp(a, b, t) { return a + angDiff(a, b) * t; }
+function dist2(ax, ay, bx, by) { var dx = bx - ax, dy = by - ay; return dx * dx + dy * dy; }
+function normAngle(a) { a %= TAU; return a < 0 ? a + TAU : a; }
+
+/** 테두리용 어두운 색 (diep 는 본체색보다 어두운 선을 그린다) */
+var _shadeCache = Object.create(null);
+function shade(hex, f) {
+  var key = hex + f, c = _shadeCache[key];
+  if (c !== undefined) return c;
+  var n = parseInt(hex.slice(1), 16);
+  var r = clamp(((n >> 16) & 255) * f | 0, 0, 255);
+  var g = clamp(((n >> 8) & 255) * f | 0, 0, 255);
+  var b = clamp((n & 255) * f | 0, 0, 255);
+  c = '#' + (1 << 24 | r << 16 | g << 8 | b).toString(16).slice(1);
+  _shadeCache[key] = c;
+  return c;
+}
+
+/* ------------------------------------------------- 시드 난수 (멀티 동기화용)
+   모든 클라이언트가 같은 시드로 같은 도형 배치를 만들기 위해 필요하다. */
+function Rng(seed) { this.s = (seed >>> 0) || 1; }
+Rng.prototype.next = function () {
+  /* mulberry32 */
+  var t = (this.s += 0x6D2B79F5);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+Rng.prototype.range = function (a, b) { return a + this.next() * (b - a); };
+Rng.prototype.int = function (a, b) { return (a + this.next() * (b - a + 1)) | 0; };
+function hashStr(s) {
+  var h = 2166136261 >>> 0;
+  for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+/* --------------------------------------------- 균등 격자 (src/Physics/HashGrid) */
+function SpatialGrid(cell) { this.cell = cell; this.map = new Map(); }
+SpatialGrid.prototype.clear = function () { this.map.clear(); };
+SpatialGrid.prototype.insert = function (e) {
+  var c = this.cell;
+  var x0 = Math.floor((e.x - e.r) / c), x1 = Math.floor((e.x + e.r) / c);
+  var y0 = Math.floor((e.y - e.r) / c), y1 = Math.floor((e.y + e.r) / c);
+  for (var y = y0; y <= y1; y++) {
+    for (var x = x0; x <= x1; x++) {
+      var k = (x * 73856093) ^ (y * 19349663);
+      var b = this.map.get(k);
+      if (b === undefined) { b = []; this.map.set(k, b); }
+      b.push(e);
+    }
+  }
+};
+SpatialGrid.prototype.query = function (x, y, rad, out, stamp) {
+  out.length = 0;
+  var c = this.cell;
+  var x0 = Math.floor((x - rad) / c), x1 = Math.floor((x + rad) / c);
+  var y0 = Math.floor((y - rad) / c), y1 = Math.floor((y + rad) / c);
+  for (var gy = y0; gy <= y1; gy++) {
+    for (var gx = x0; gx <= x1; gx++) {
+      var b = this.map.get((gx * 73856093) ^ (gy * 19349663));
+      if (b === undefined) continue;
+      for (var i = 0; i < b.length; i++) {
+        var e = b[i];
+        if (e._stamp === stamp) continue;
+        e._stamp = stamp;
+        out.push(e);
+      }
+    }
+  }
+  return out;
+};
+
+</script>
+
+<script>
+'use strict';
+/* 브라우저 전용 - 입력 / 화면 비율 / 카메라 (서버에서는 쓰지 않는다) */
+/* --------------------------------------------------------------- 입력 */
+var UIEvents = {};
+
+var Input = {
+  keys: Object.create(null),
+  mx: 0, my: 0,
+  aimX: 0, aimY: 0,
+  moveX: 0, moveY: 0,
+  fire: false, repel: false,
+  mouseDown: false, rightDown: false, touchFire: false,
+  autoFire: false, autoSpin: false,
+  touch: false,
+  padL: { id: -1, ox: 0, oy: 0, x: 0, y: 0, on: false },
+  padR: { id: -1, ox: 0, oy: 0, x: 0, y: 0, on: false },
+  aimAngle: 0, aimDist: 320,
+
+  init: function (stage, screen) {
+    var self = this;
+
+    window.addEventListener('keydown', function (e) {
+      if (e.target && e.target.tagName === 'INPUT') return;
+      if (e.repeat) return;
+      var k = e.code;
+      self.keys[k] = true;
+      if (k === 'KeyE') { self.autoFire = !self.autoFire; UIEvents.onToggle && UIEvents.onToggle(); }
+      if (k === 'KeyC') { self.autoSpin = !self.autoSpin; UIEvents.onToggle && UIEvents.onToggle(); }
+      if (k === 'Space' || k.indexOf('Arrow') === 0) e.preventDefault();
+      if (k.indexOf('Digit') === 0) {
+        var n = +k.slice(5);
+        if (n >= 1 && n <= 8) { UIEvents.onStatKey && UIEvents.onStatKey(n - 1); e.preventDefault(); }
+      }
+      if (k === 'KeyY' || k === 'KeyU' || k === 'KeyI' || k === 'KeyO' ||
+          k === 'KeyH' || k === 'KeyJ' || k === 'KeyK' || k === 'KeyL') {
+        UIEvents.onUpgradeKey && UIEvents.onUpgradeKey('YUIOHJKL'.indexOf(k.slice(3)));
+      }
+    }, { passive: false });
+
+    window.addEventListener('keyup', function (e) { self.keys[e.code] = false; });
+    window.addEventListener('blur', function () {
+      self.keys = Object.create(null);
+      self.mouseDown = self.rightDown = self.touchFire = false;
+    });
+
+    stage.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+    stage.addEventListener('pointerdown', function (e) {
+      screen.measure();
+      if (e.pointerType === 'touch') { self.touch = true; self.onTouchDown(e, screen); }
+      else {
+        self.setMouse(e, screen);
+        if (e.button === 2) self.rightDown = true; else self.mouseDown = true;
+      }
+      if (e.target === stage || e.target.tagName === 'CANVAS') e.preventDefault();
+    }, { passive: false });
+
+    stage.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') self.onTouchMove(e, screen);
+      else self.setMouse(e, screen);
+    }, { passive: true });
+
+    var up = function (e) {
+      if (e.pointerType === 'touch') self.onTouchUp(e);
+      else { if (e.button === 2) self.rightDown = false; else self.mouseDown = false; }
+    };
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+
+    document.addEventListener('touchmove', function (e) {
+      if (e.target && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT')) return;
+      e.preventDefault();
+    }, { passive: false });
+    document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+  },
+
+  setMouse: function (e, screen) {
+    this.mx = e.clientX - screen.rect.left;
+    this.my = e.clientY - screen.rect.top;
+  },
+
+  onTouchDown: function (e, screen) {
+    var x = e.clientX - screen.rect.left, y = e.clientY - screen.rect.top;
+    var pad = (x < screen.w * 0.42) ? this.padL : this.padR;
+    if (pad.id !== -1) return;
+    pad.id = e.pointerId; pad.ox = x; pad.oy = y; pad.x = x; pad.y = y; pad.on = true;
+    if (pad === this.padR) this.touchFire = true;
+    UIEvents.onStick && UIEvents.onStick();
+  },
+
+  onTouchMove: function (e, screen) {
+    var x = e.clientX - screen.rect.left, y = e.clientY - screen.rect.top;
+    if (e.pointerId === this.padL.id) { this.padL.x = x; this.padL.y = y; }
+    else if (e.pointerId === this.padR.id) { this.padR.x = x; this.padR.y = y; }
+    else return;
+    UIEvents.onStick && UIEvents.onStick();
+  },
+
+  onTouchUp: function (e) {
+    if (e.pointerId === this.padL.id) { this.padL.id = -1; this.padL.on = false; this.moveX = this.moveY = 0; }
+    else if (e.pointerId === this.padR.id) { this.padR.id = -1; this.padR.on = false; this.touchFire = false; }
+    else return;
+    UIEvents.onStick && UIEvents.onStick();
+  },
+
+  /** 프레임 시작 시 호출. 큐를 거치지 않고 즉시 반영해 입력 지연을 없앤다. */
+  sample: function (screen, cam) {
+    var k = this.keys;
+    if (this.touch && this.padL.on) {
+      var dx = this.padL.x - this.padL.ox, dy = this.padL.y - this.padL.oy;
+      var d = Math.sqrt(dx * dx + dy * dy), dead = 6, max = 52;
+      if (d < dead) { this.moveX = this.moveY = 0; }
+      else { var m = Math.min(1, (d - dead) / (max - dead)) / d; this.moveX = dx * m; this.moveY = dy * m; }
+    } else {
+      var mx = 0, my = 0;
+      if (k.KeyA || k.ArrowLeft) mx -= 1;
+      if (k.KeyD || k.ArrowRight) mx += 1;
+      if (k.KeyW || k.ArrowUp) my -= 1;
+      if (k.KeyS || k.ArrowDown) my += 1;
+      if (mx && my) { mx *= 0.70710678; my *= 0.70710678; }
+      this.moveX = mx; this.moveY = my;
+    }
+
+    if (this.touch) {
+      if (this.padR.on) {
+        var rx = this.padR.x - this.padR.ox, ry = this.padR.y - this.padR.oy;
+        if (rx * rx + ry * ry > 36) this.aimAngle = Math.atan2(ry, rx);
+      }
+      this.aimX = cam.x + Math.cos(this.aimAngle) * this.aimDist;
+      this.aimY = cam.y + Math.sin(this.aimAngle) * this.aimDist;
+    } else {
+      this.aimX = cam.x + (this.mx - screen.w * 0.5) / cam.scale;
+      this.aimY = cam.y + (this.my - screen.h * 0.5) / cam.scale;
+      this.aimAngle = Math.atan2(this.aimY - cam.y, this.aimX - cam.x);
+    }
+    this.fire = this.mouseDown || this.touchFire || !!k.Space || this.autoFire;
+    this.repel = this.rightDown || !!k.ShiftLeft;
+  }
+};
+
+/* ------------------------------------------------------- 화면 / 비율 */
+var RATIOS = { ipad: 4 / 3, ipadpro: 4.3 / 3, wide: 16 / 10, hd: 16 / 9, fill: 0 };
+
+var Screen = {
+  w: 0, h: 0, dpr: 1, cap: 2, mode: 'ipad',
+  rect: { left: 0, top: 0 },
+  canvas: null, ctx: null, stage: null,
+
+  init: function (canvas, stage) {
+    this.canvas = canvas; this.stage = stage;
+    this.ctx = canvas.getContext('2d', {
+      alpha: false,
+      desynchronized: true,       // 사파리/크롬 저지연 합성 경로
+      powerPreference: 'high-performance'
+    });
+    var self = this, relayout = function () { self.layout(); };
+    window.addEventListener('resize', relayout);
+    window.addEventListener('orientationchange', function () { setTimeout(relayout, 150); });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', relayout);
+    this.layout();
+  },
+
+  layout: function () {
+    var vw = Math.max(1, window.innerWidth), vh = Math.max(1, window.innerHeight);
+    var w = vw, h = vh, target = RATIOS[this.mode] || 0;
+    if (target > 0) {
+      var t = (vw >= vh) ? target : 1 / target;    // 세로 화면이면 비율을 뒤집는다
+      if (vw / vh > t) { h = vh; w = Math.round(vh * t); }
+      else { w = vw; h = Math.round(vw / t); }
+    }
+    this.w = w; this.h = h;
+    this.stage.style.width = w + 'px';
+    this.stage.style.height = h + 'px';
+
+    var dpr = Math.min(window.devicePixelRatio || 1, this.cap);
+    this.dpr = dpr;
+    var cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (this.canvas.width !== cw || this.canvas.height !== ch) {
+      this.canvas.width = cw; this.canvas.height = ch;
+    }
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
+    this.measure();
+  },
+
+  measure: function () {
+    var r = this.stage.getBoundingClientRect();
+    this.rect.left = r.left; this.rect.top = r.top;
+  },
+
+  setMode: function (m) { this.mode = m; this.layout(); },
+  setQuality: function (cap) { this.cap = cap; this.layout(); }
+};
+
+/* --------------------------------------------------------------- 카메라
+   src/Native/Camera.ts :: FOV = (0.55 * fieldFactor) / 1.01^((level-1)/2)
+   diep 클라이언트는 1920x1080 을 기준 해상도로 삼는다. */
+var Cam = {
+  x: 0, y: 0, scale: 1, fov: 0.55,
+  update: function (tx, ty, fieldFactor, level, screen, snap) {
+    this.fov = cameraFOV(fieldFactor, level);
+    this.scale = this.fov * Math.max(screen.w / 1920, screen.h / 1080);
+    if (snap) { this.x = tx; this.y = ty; }
+    else {
+      /* 살짝 따라가되 지연이 느껴지지 않을 만큼 빠르게 */
+      this.x += (tx - this.x) * 0.35;
+      this.y += (ty - this.y) * 0.35;
+    }
+  }
+};
+</script>
+
+<script>
+'use strict';
+/* =========================================================================
+   WebRTC - 브라우저끼리 직접 연결
+
+   왜 이 방화벽에서 되나
+     · 연결 협상(시그널링)은 Apps Script 를 거친다   -> 허용된 경로
+     · 주소 탐색은 stun.l.google.com                 -> 구글 도메인이라 허용
+     · 실제 게임 데이터는 상대 브라우저로 직접 간다
+       - 같은 망(같은 학교/공유기) 이면 방화벽을 아예 안 거친다. 1~10ms.
+       - 다른 망이면 UDP 아웃바운드가 열려 있어야 한다. 막히면 폴백.
+
+   연결에 실패하면 그 상대만 기존 Apps Script 경로로 계속 주고받는다.
+   ========================================================================= */
+
+var RTC_ICE = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' }
+];
+
+var RTC_SEND_HZ = 25;      // 상태 전송 주기
+var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 죽은 연결로 본다
+var RTC_TIMEOUT = 12000;   // 연결 시도 제한
+
+var Rtc = {
+  enabled: true,
+  supported: (typeof RTCPeerConnection !== 'undefined'),
+  links: Object.create(null),     // netId -> link
+  outSig: [],                     // Apps Script 로 실어 보낼 시그널
+  sigSeq: 0,
+  sendAt: 0,
+  open: 0, trying: 0, failed: 0,
+  bestRtt: 0,
+
+  reset: function () {
+    for (var k in this.links) this.drop(k);
+    this.links = Object.create(null);
+    this.outSig.length = 0;
+    this.open = this.trying = this.failed = 0;
+  },
+
+  /** 상대가 보이면 연결을 시작한다. id 가 작은 쪽이 offer 를 만든다(충돌 방지). */
+  ensure: function (peerId) {
+    if (!this.enabled || !this.supported) return;
+    if (this.links[peerId]) return;
+    var initiator = Net.id < peerId;
+    this.create(peerId, initiator);
+  },
+
+  create: function (peerId, initiator) {
+    var self = this;
+    var pc;
+    try { pc = new RTCPeerConnection({ iceServers: RTC_ICE }); }
+    catch (e) { this.failed++; return null; }
+
+    var link = {
+      id: peerId, pc: pc, dc: null, open: false, initiator: initiator,
+      startedAt: performance.now(), lastMsg: 0, rtt: 0, lastPing: 0,
+      remoteSet: false, pendingCand: [], bytes: 0
+    };
+    this.links[peerId] = link;
+    this.trying++;
+
+    pc.onicecandidate = function (e) {
+      if (e.candidate) self.signal(peerId, 'c', e.candidate.toJSON ? e.candidate.toJSON() : e.candidate);
+    };
+    pc.onconnectionstatechange = function () {
+      var st = pc.connectionState;
+      if (st === 'failed' || st === 'closed') self.drop(peerId, true);
+    };
+
+    if (initiator) {
+      var dc = pc.createDataChannel('game', { ordered: false, maxRetransmits: 0 });
+      this.wire(link, dc);
+      pc.createOffer().then(function (o) {
+        return pc.setLocalDescription(o);
+      }).then(function () {
+        self.signal(peerId, 'o', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+      }).catch(function () { self.drop(peerId, true); });
+    } else {
+      pc.ondatachannel = function (e) { self.wire(link, e.channel); };
+    }
+    return link;
+  },
+
+  wire: function (link, dc) {
+    var self = this;
+    link.dc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.onopen = function () {
+      if (link.open) return;
+      link.open = true;
+      self.open++;
+      self.trying = Math.max(0, self.trying - 1);
+      link.lastMsg = performance.now();
+      UIEvents.onRtc && UIEvents.onRtc();
+    };
+    dc.onclose = function () { self.drop(link.id, true); };
+    dc.onmessage = function (e) { self.onData(link, e.data); };
+  },
+
+  drop: function (peerId, countFail) {
+    var link = this.links[peerId];
+    if (!link) return;
+    if (link.open) this.open = Math.max(0, this.open - 1);
+    else this.trying = Math.max(0, this.trying - 1);
+    if (countFail) this.failed++;
+    try { if (link.dc) link.dc.close(); } catch (e) {}
+    try { link.pc.close(); } catch (e) {}
+    delete this.links[peerId];
+    UIEvents.onRtc && UIEvents.onRtc();
+  },
+
+  /* --------------------------------------------------- 시그널 (Apps Script) */
+  signal: function (to, t, data) {
+    this.outSig.push({ q: ++this.sigSeq, to: to, t: t, d: data });
+    if (this.outSig.length > 40) this.outSig.shift();
+  },
+
+  /** Net 이 받은 시그널을 넘겨준다 */
+  onSignal: function (from, msg) {
+    if (!this.enabled || !this.supported) return;
+    if (msg.to !== Net.id) return;
+    var link = this.links[from];
+
+    if (msg.t === 'o') {
+      if (!link) link = this.create(from, false);
+      if (!link) return;
+      var pc = link.pc, self = this;
+      pc.setRemoteDescription(msg.d).then(function () {
+        link.remoteSet = true;
+        self.flushCand(link);
+        return pc.createAnswer();
+      }).then(function (a) {
+        return pc.setLocalDescription(a);
+      }).then(function () {
+        self.signal(from, 'a', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+      }).catch(function () { self.drop(from, true); });
+
+    } else if (msg.t === 'a') {
+      if (!link) return;
+      var s2 = this;
+      link.pc.setRemoteDescription(msg.d).then(function () {
+        link.remoteSet = true;
+        s2.flushCand(link);
+      }).catch(function () { s2.drop(from, true); });
+
+    } else if (msg.t === 'c') {
+      if (!link) return;
+      if (!link.remoteSet) { link.pendingCand.push(msg.d); return; }
+      try { link.pc.addIceCandidate(msg.d); } catch (e) {}
+    }
+  },
+
+  flushCand: function (link) {
+    for (var i = 0; i < link.pendingCand.length; i++) {
+      try { link.pc.addIceCandidate(link.pendingCand[i]); } catch (e) {}
+    }
+    link.pendingCand.length = 0;
+  },
+
+  /* ------------------------------------------------------------ 데이터 */
+  onData: function (link, raw) {
+    var msg;
+    try { msg = JSON.parse(raw); } catch (e) { return; }
+    link.lastMsg = performance.now();
+    link.bytes += raw.length || 0;
+
+    if (msg.p) {                                   // 핑
+      link.dc.send('{"q":' + msg.p + '}');
+      return;
+    }
+    if (msg.q !== undefined) {                     // 퐁
+      link.rtt = performance.now() - link.lastPing;
+      return;
+    }
+    if (msg.s) {
+      /* 직통이라 지연이 거의 없다. RTT 절반만 보정에 쓴다. */
+      Net.applyPeer(link.id, msg.s, link.rtt / 2, false);
+      if (msg.b) {
+        for (var i = 0; i < msg.b.length; i++) Net.applyPeer('~' + link.id + ':' + i, msg.b[i], link.rtt / 2, true);
+      }
+    }
+    if (msg.e) Net.applyEvents(link.id, msg.e);
+  },
+
+  /** 매 프레임 */
+  update: function (dt) {
+    if (!this.enabled || !this.supported) return;
+    var now = performance.now();
+
+    /* 오래 걸리거나 끊긴 연결 정리 */
+    for (var k in this.links) {
+      var l = this.links[k];
+      if (!l.open && now - l.startedAt > RTC_TIMEOUT) { this.drop(k, true); continue; }
+      if (l.open && now - l.lastMsg > RTC_STALE_MS * 6) { this.drop(k, true); continue; }
+      if (l.open && now - l.lastPing > 1000) {
+        l.lastPing = now;
+        try { l.dc.send('{"p":' + (now | 0) + '}'); } catch (e) {}
+      }
+    }
+
+    if (now - this.sendAt < 1000 / RTC_SEND_HZ) return;
+    this.sendAt = now;
+
+    var p = World.player;
+    if (!p) return;
+    var payload = { s: encodeTank(p, Net.name), e: Net.outEvents.slice(-8) };
+    if (Net.isHost && Net.wantBots) {
+      var bots = [], ts = World.tanks;
+      for (var i = 0; i < ts.length; i++) {
+        if (ts[i].isBot && ts[i].alive) {
+          var enc = encodeTank(ts[i], ts[i].name);
+          if (enc) bots.push(enc);
+        }
+      }
+      payload.b = bots;
+    }
+    var text = JSON.stringify(payload);
+
+    var best = 0;
+    for (k in this.links) {
+      var link = this.links[k];
+      if (!link.open) continue;
+      try { link.dc.send(text); } catch (e) {}
+      if (!best || link.rtt < best) best = link.rtt;
+    }
+    this.bestRtt = best;
+  },
+
+  /** 이 상대와 직통이 살아 있나 (살아 있으면 Apps Script 상태는 무시한다) */
+  isLive: function (peerId) {
+    var l = this.links[peerId];
+    return !!(l && l.open && performance.now() - l.lastMsg < RTC_STALE_MS);
+  },
+
+  status: function () {
+    if (!this.supported) return 'WebRTC 미지원';
+    if (this.open) return '직통 ' + this.open + '명 · ' + Math.round(this.bestRtt) + 'ms';
+    if (this.trying) return '직통 연결 시도 중…';
+    return '';
+  }
+};
+</script>
+
+<script>
+'use strict';
+/* =========================================================================
+   공용 방 - Apps Script 만으로 낼 수 있는 최대 실시간성
+
+   Apps Script 제약(조사 결과)
+     · WebSocket 서버 불가. ContentService 는 응답을 버퍼링하므로 SSE 도 불가.
+     · google.script.run 은 호출당 400~1500ms. fetch 로 /exec 를 직접 치면
+       더 빠른 경우가 많아 접속할 때 둘 다 재보고 빠른 쪽을 쓴다.
+     · 요청을 붙잡아 두는 것(롱폴링)은 된다. 이게 유일한 서버 푸시 수단이다.
+     · 동시 실행 사용자당 30 / 스크립트당 1000, google.script.run 은 페이지당 10.
+
+   그래서 이렇게 한다
+     1) 채널 2개를 역할로 나눈다.
+        · 업로드 채널 : hold=0. 돌아오는 즉시 다시 쏜다.  -> 남이 나를 보는 지연 = RTT/2
+        · 수신 채널   : 롱폴링. 서버에 항상 대기시켜 둔다. -> 새 소식이 나오는 즉시 도착
+     2) 받은 상태를 그대로 그리지 않고 "지금 시각"까지 원본 물리로 앞당겨 예측한다.
+        서버가 각 상태의 기록 시각을 함께 주므로 시계 동기화 없이 나이를 알 수 있다.
+     3) 상대 탱크는 이동 입력까지 받아서 로컬에서 똑같이 시뮬레이션한다.
+        가속/마찰이 그대로 재현되므로 방향만 안 바꾸면 오차가 거의 안 생긴다.
+     4) 내 탱크와 내 탄환은 100% 로컬 - 내 조작 지연은 0.
+   ========================================================================= */
+
+var NET_F_FIRING = 1, NET_F_REPEL = 2, NET_F_DEAD = 4, NET_F_SPIN = 8;
+
+/* 공용 방 하나만 쓴다 (Code.gs 의 PUBLIC_ROOM 과 같아야 한다) */
+var PUBLIC_ROOM = 'public';
+
+var HOLD_MS = 2500;        // 수신 채널을 서버에 붙잡아 둘 시간
+var CORRECT_TIME = 0.18;   // 예측 오차를 흡수하는 시간(초)
+var SNAP_DIST = 900;       // 이보다 멀면 보정 대신 순간이동
+
+var Net = {
+  active: false,
+  room: '', id: '', name: '',
+  transport: null, transportName: '',
+  inFlight: { up: 0, down: 0 },
+  minGap: 40, lastSend: 0,
+  rtt: 0, rttN: 0, lastOk: 0, errors: 0, backoff: 0,
+  seed: 1, host: '', isHost: false, peerCount: 1,
+  sinceServer: 0, serverNow: 0,
+  seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
+  lastSig: Object.create(null),
+  wantBots: 0, onError: null, joinCb: null,
+
+  /* ------------------------------------------------------------- 시작 */
+  join: function (room, name, opts, cb) {
+    var self = this;
+    this.room = room; this.name = name;
+    this.id = (name.replace(/[^A-Za-z0-9가-힣]/g, '').slice(0, 8) || 'p') + '_' +
+              Math.floor(Math.random() * 46656).toString(36);
+    this.active = true;
+    this.inFlight.up = this.inFlight.down = 0;
+    this.errors = 0; this.backoff = 0; this.rtt = 0; this.rttN = 0;
+    this.seq = 0; this.outEvents.length = 0;
+    this.sinceServer = 0;
+    this.peers = Object.create(null);
+    this.lastSeq = Object.create(null);
+    this.lastSig = Object.create(null);
+    this.wantBots = (opts && opts.bots) || 0;
+    this.joinCb = cb;
+    Rtc.reset();
+
+    var pref = opts && opts.transport;
+    if (pref) {
+      this.setTransport(pickTransport(pref));
+      this.pump();
+    } else {
+      /* 자동: 두 방식을 실제로 재보고 빠른 쪽을 쓴다 */
+      this.setTransport(pickTransport(null));
+      this.pump();
+      benchmarkTransports(function (best, report) {
+        if (self.active && best && best !== self.transport) {
+          self.setTransport(best);
+          UIEvents.onTransport && UIEvents.onTransport(report);
+        } else if (self.active) {
+          UIEvents.onTransport && UIEvents.onTransport(report);
+        }
+      });
+    }
+  },
+
+  setTransport: function (t) {
+    this.transport = t;
+    this.transportName = t.name;
+  },
+
+  leave: function () {
+    this.active = false;
+    this.inFlight.up = this.inFlight.down = 0;
+    for (var k in this.peers) this.dropPeer(k);
+    this.peers = Object.create(null);
+    Rtc.reset();
+  },
+
+  /* --------------------------------------------------------- 채널 관리 */
+  pump: function () {
+    if (!this.active || !this.transport) return;
+    var now = performance.now();
+    if (now < this.backoff) return;
+    /* 모든 상대와 직통이 붙었으면 Apps Script 는 발견/시그널용으로만 천천히 쓴다 */
+    var everyoneDirect = this.peerCount > 1 && Rtc.open >= this.peerCount - 1;
+    this.minGap = everyoneDirect ? 1200 : 40;
+    /* 수신 채널은 항상 서버에 하나 걸어둔다 */
+    if (this.inFlight.down === 0) this.send('down');
+    /* 업로드 채널은 최소 간격만 지키며 계속 쏜다 */
+    if (this.inFlight.up === 0 && now - this.lastSend >= this.minGap) {
+      this.lastSend = now;
+      this.send('up');
+    }
+  },
+
+  send: function (role) {
+    var self = this;
+    this.inFlight[role]++;
+    var t0 = performance.now();
+    var done = function (res) {
+      self.inFlight[role]--;
+      if (!self.active) return;
+      var dt = performance.now() - t0;
+      if (role === 'up') {                       // 붙잡히지 않은 요청만 RTT 로 센다
+        self.rtt = self.rttN ? self.rtt * 0.75 + dt * 0.25 : dt;
+        self.rttN++;
+      }
+      if (res && !res.error) {
+        self.errors = 0;
+        self.lastOk = performance.now();
+        self.receive(res, dt);
+      } else {
+        self.errors++;
+        if (res && res.error && self.onError) self.onError(res.error);
+        self.backoff = performance.now() + Math.min(4000, 400 * self.errors);
+      }
+      self.pump();
+    };
+    this.transport.sync(this.payload(role), done, function (err) {
+      self.inFlight[role]--;
+      self.errors++;
+      if (self.onError) self.onError(String(err));
+      self.backoff = performance.now() + Math.min(4000, 400 * self.errors);
+      self.pump();
+    });
+  },
+
+  /* ------------------------------------------------------------ 송신 */
+  payload: function (role) {
+    var p = World.player;
+    var out = {
+      r: this.room, i: this.id,
+      s: p ? encodeTank(p, this.name) : null,
+      e: this.outEvents.slice(-14),
+      h: role === 'down' ? HOLD_MS : 0,
+      since: this.sinceServer,
+      g: Rtc.outSig.slice(-20)          // WebRTC 연결 협상용
+    };
+    if (this.isHost && this.wantBots) {
+      var bots = [], ts = World.tanks;
+      for (var i = 0; i < ts.length; i++) {
+        if (ts[i].isBot && ts[i].alive) {
+          var enc = encodeTank(ts[i], ts[i].name);
+          if (enc) bots.push(enc);
+        }
+      }
+      out.b = bots;
+    }
+    return out;
+  },
+
+  event: function (code) {
+    this.outEvents.push([++this.seq, code]);
+    if (this.outEvents.length > 30) this.outEvents.shift();
+  },
+  sendShapeKill: function (idx) { if (this.active) this.event('s' + idx); },
+  sendDeath: function (killerNetId) { if (this.active) this.event('d' + (killerNetId || '')); },
+
+  /* ------------------------------------------------------------ 수신 */
+  receive: function (res, roundTrip) {
+    if (res.seed && res.seed !== this.seed) {
+      this.seed = res.seed;
+      if (this.joinCb) { var cb = this.joinCb; this.joinCb = null; cb(res.seed); }
+    }
+    this.serverNow = res.t || 0;
+    this.host = res.host || this.id;
+    var wasHost = this.isHost;
+    this.isHost = (this.host === this.id);
+    if (this.isHost && !wasHost) UIEvents.onBecameHost && UIEvents.onBecameHost();
+    this.peerCount = res.n || 1;
+
+    /* 내 쪽 편도 지연 - 붙잡힌 시간은 빼고 센다 */
+    var downLeg = Math.max(0, (this.rttN ? this.rtt : roundTrip)) / 2;
+
+    var seen = Object.create(null);
+    var list = res.p || [];
+    for (var i = 0; i < list.length; i++) {
+      var row = list[i];
+      seen[row.i] = 1;
+      if (row.t > this.sinceServer) this.sinceServer = row.t;
+      /* 이 상태가 몇 ms 전 것인가 - 서버 시계끼리 빼므로 시계 동기화가 필요 없다 */
+      var age = Math.max(0, (this.serverNow - row.t)) + downLeg;
+      Rtc.ensure(row.i);
+      this.takeSignals(row.i, row.g);
+      /* 직통(WebRTC)이 살아 있으면 그쪽이 훨씬 빠르므로 이 값은 버린다 */
+      if (row.s && !Rtc.isLive(row.i)) this.applyPeer(row.i, row.s, age, false);
+      if (!Rtc.isLive(row.i)) this.applyEvents(row.i, row.e);
+      if (row.b) {
+        for (var j = 0; j < row.b.length; j++) {
+          var bid = '~' + row.i + ':' + j;
+          seen[bid] = 1;
+          if (!Rtc.isLive(row.i)) this.applyPeer(bid, row.b[j], age, true);
+        }
+      }
+    }
+    for (var k in this.peers) if (!seen[k]) this.dropPeer(k);
+  },
+
+  /** 상대가 보낸 WebRTC 협상 메시지를 넘긴다 (내 앞으로 온 것만, 한 번씩만) */
+  takeSignals: function (from, list) {
+    if (!list || !list.length) return;
+    var last = this.lastSig[from] || 0, max = last;
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (!m || m.q <= last) continue;
+      if (m.q > max) max = m.q;
+      Rtc.onSignal(from, m);
+    }
+    this.lastSig[from] = max;
+  },
+
+  applyPeer: function (netId, s, ageMs, isBot) {
+    var e = this.peers[netId];
+    if (!e) {
+      /* 죽은 상태로 계속 들어오는 사람을 되살리지 않는다 (부활하면 플래그가 풀린다) */
+      if (s[11] & NET_F_DEAD) return;
+      e = World.createTank(s[12] || '?', false);
+      e.isRemote = true;
+      e.netId = netId;
+      e.team = 1000 + (hashStr(netId) % 1000);
+      e.color = COLOR.EnemyTank;
+      e.isBot = false;
+      e.ai = null;
+      e.x = s[3]; e.y = s[4]; e.px = e.x; e.py = e.y;
+      this.peers[netId] = e;
+    }
+    decodeTank(e, s, ageMs);
+    if (e.netFlags & NET_F_DEAD) { if (!e.dying) { e.health = 0; e.killer = null; killEntity(e); } }
+  },
+
+  dropPeer: function (netId) {
+    var e = this.peers[netId];
+    if (e) {
+      destroyDrones(e);
+      var k = World.tanks.indexOf(e);
+      if (k >= 0) { World.tanks[k] = World.tanks[World.tanks.length - 1]; World.tanks.pop(); }
+      release(e);
+    }
+    delete this.peers[netId];
+    delete this.lastSeq[netId];
+    delete this.lastSig[netId];
+  },
+
+  applyEvents: function (netId, evs) {
+    if (!evs || !evs.length) return;
+    var last = this.lastSeq[netId] || 0, maxSeq = last;
+    for (var i = 0; i < evs.length; i++) {
+      var seq = evs[i][0], code = evs[i][1];
+      if (seq <= last) continue;
+      if (seq > maxSeq) maxSeq = seq;
+      var c = code.charAt(0), arg = code.slice(1);
+      if (c === 's') {
+        World.killShapeSlot(+arg);
+      } else if (c === 'd') {
+        var victim = this.peers[netId];
+        if (arg === this.id && World.player && World.player.alive && victim) {
+          addScore(World.player, victim.scoreVal);
+          World.player.kills++;
+          World.events.push({ k: 'kill', v: victim.name });
+        }
+        if (victim && !victim.dying) { victim.health = 0; victim.killer = null; killEntity(victim); }
+      }
+    }
+    this.lastSeq[netId] = maxSeq;
+  },
+
+  /** 매 프레임 - 예측 오차를 부드럽게 흡수한다 */
+  update: function (dt) {
+    if (!this.active) return;
+    for (var k in this.peers) {
+      var e = this.peers[k];
+      if (!e.alive || e.dying) continue;
+      if (e.corrT > 0) {
+        var f = Math.min(1, dt / e.corrT);
+        e.x += e.corrX * f; e.y += e.corrY * f;
+        e.corrX -= e.corrX * f; e.corrY -= e.corrY * f;
+        e.corrT -= dt;
+      }
+      e.aimX = e.x + Math.cos(e.netAngle) * 600;
+      e.aimY = e.y + Math.sin(e.netAngle) * 600;
+    }
+    this.pump();
+  }
+};
+
+/* ------------------------------------------------------- 예측(dead reckoning)
+   원본 물리 그대로 앞으로 감는다.
+     Object.ts   v *= 0.9,  pos += v
+     TankBody.ts v += 이동입력 * movementSpeed                                */
+var _fw = { x: 0, y: 0, vx: 0, vy: 0 };
+function fastForward(x, y, vx, vy, mvx, mvy, speed, ticks, out) {
+  var guard = 0;
+  while (ticks > 0.0001 && guard++ < 60) {
+    var s = ticks > 1 ? 1 : ticks;
+    vx += mvx * speed * s;
+    vy += mvy * speed * s;
+    x += vx * s;
+    y += vy * s;
+    var f = Math.pow(FRICTION, s);
+    vx *= f; vy *= f;
+    ticks -= s;
+  }
+  out.x = x; out.y = y; out.vx = vx; out.vy = vy;
+  return out;
+}
+
+/* ------------------------------------------------------- 직렬화 */
+
+function packStats(stat) {
+  var v = 0;
+  for (var i = 0; i < STAT_COUNT; i++) v |= (stat[i] & 7) << (i * 3);
+  return v;
+}
+function unpackStats(v, stat) {
+  var changed = false;
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var s = (v >> (i * 3)) & 7;
+    if (stat[i] !== s) { stat[i] = s; changed = true; }
+  }
+  return changed;
+}
+
+function encodeTank(t, name) {
+  if (!t || !t.def || !t.stat) return null;
+  var flags = 0;
+  if (t.firing) flags |= NET_F_FIRING;
+  if (t.repel) flags |= NET_F_REPEL;
+  if (!t.alive || t.dying) flags |= NET_F_DEAD;
+  if (t.autoSpin) flags |= NET_F_SPIN;
+  /* 이동 입력을 -100..100 으로 양자화해 한 정수에 담는다 */
+  var mx = Math.round(clamp(t.mvx, -1, 1) * 100) + 100;
+  var my = Math.round(clamp(t.mvy, -1, 1) * 100) + 100;
+  return [
+    t.def.id, t.level, t.scoreVal | 0,
+    Math.round(t.x), Math.round(t.y),
+    Math.round(t.angle * 1000),
+    Math.round(t.vx * 100), Math.round(t.vy * 100),
+    Math.round(t.health), Math.round(t.maxHealth),
+    packStats(t.stat), flags, name,
+    mx * 256 + my
+  ];
+}
+
+function decodeTank(e, s, ageMs) {
+  if (!e || !e.def || !e.stat || !s) return;
+  var defId = s[0];
+  if (e.def.id !== defId && TANK_BY_ID[defId]) {
+    destroyDrones(e);
+    e.def = TANK_BY_ID[defId];
+    World.buildBarrels(e);
+  }
+  var statChanged = unpackStats(s[10], e.stat);
+  if (e.level !== s[1] || statChanged) { e.level = s[1]; calcStats(e, false); }
+  e.scoreVal = s[2];
+  e.netAngle = s[5] / 1000;
+  e.angle = e.netAngle;
+  e.health = s[8]; e.maxHealth = s[9] || 1;
+  e.netFlags = s[11];
+  e.name = s[12] || e.name;
+  e.firing = !!(s[11] & NET_F_FIRING);
+  e.repel = !!(s[11] & NET_F_REPEL);
+  e.autoSpin = !!(s[11] & NET_F_SPIN);
+
+  var mv = s[13] || (100 * 256 + 100);
+  e.mvx = ((mv >> 8) - 100) / 100;
+  e.mvy = ((mv & 255) - 100) / 100;
+
+  /* 받은 상태를 "지금"까지 원본 물리로 앞당긴다 */
+  var ticks = (ageMs / 1000) * TPS;
+  fastForward(s[3], s[4], s[6] / 100, s[7] / 100, e.mvx, e.mvy, e.movementSpeed, ticks, _fw);
+
+  e.vx = _fw.vx; e.vy = _fw.vy;
+  var dx = _fw.x - e.x, dy = _fw.y - e.y;
+  if (dx * dx + dy * dy > SNAP_DIST * SNAP_DIST) {
+    e.x = _fw.x; e.y = _fw.y; e.px = e.x; e.py = e.y;
+    e.corrX = e.corrY = 0; e.corrT = 0;
+  } else {
+    e.corrX = dx; e.corrY = dy; e.corrT = CORRECT_TIME;
+  }
+}
+
+/* ------------------------------------------------------- 전송 방식 */
+
+function pickTransport(pref) {
+  if (pref === 'local') return LocalTransport;
+  if (pref === 'fetch' && window.EXEC_URL) return FetchTransport;
+  if (pref === 'gas' && hasGas()) return GasTransport;
+  if (hasGas()) return GasTransport;
+  if (window.EXEC_URL) return FetchTransport;
+  return LocalTransport;
+}
+function hasGas() {
+  return typeof google !== 'undefined' && google.script && google.script.run;
+}
+
+/** 두 방식을 실제로 재보고 빠른 쪽을 고른다 (붙잡지 않는 요청으로만 잰다) */
+function benchmarkTransports(cb) {
+  var cands = [];
+  if (hasGas()) cands.push(GasTransport);
+  if (window.EXEC_URL) cands.push(FetchTransport);
+  if (cands.length < 2) { cb(null, null); return; }
+
+  var results = [], done = 0;
+  cands.forEach(function (tr) {
+    var times = [], n = 0;
+    var probe = function () {
+      var t0 = performance.now();
+      tr.sync({ r: Net.room, i: Net.id, s: null, e: [], h: 0, since: Net.sinceServer },
+        function () {
+          times.push(performance.now() - t0);
+          if (++n < 2) probe();
+          else finish();
+        },
+        function () { times.push(9999); finish(); });
+    };
+    var finish = function () {
+      times.sort(function (a, b) { return a - b; });
+      results.push({ tr: tr, ms: times[0] || 9999 });
+      if (++done === cands.length) {
+        results.sort(function (a, b) { return a.ms - b.ms; });
+        cb(results[0].tr, results.map(function (r) {
+          return r.tr.name + ' ' + Math.round(r.ms) + 'ms';
+        }).join(' · '));
+      }
+    };
+    probe();
+  });
+}
+
+/** Apps Script 표준 경로 */
+var GasTransport = {
+  name: 'google.script.run',
+  sync: function (arg, ok, fail) {
+    google.script.run.withSuccessHandler(ok).withFailureHandler(fail).sync(arg);
+  },
+  call: function (fn, arg, ok, fail) {
+    google.script.run.withSuccessHandler(ok).withFailureHandler(fail || function () {})[fn](arg);
+  }
+};
+
+/**
+ * /exec 로 직접 POST. 사전 요청(preflight)이 생기지 않도록 text/plain 을 쓴다.
+ * (application/json 이면 브라우저가 OPTIONS 를 보내는데 Apps Script 가 처리하지 못한다)
+ */
+var FetchTransport = {
+  name: 'fetch',
+  post: function (fn, arg, ok, fail) {
+    fetch(window.EXEC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ fn: fn, arg: arg }),
+      redirect: 'follow'
+    }).then(function (r) { return r.json(); })
+      .then(ok)
+      .catch(fail || function () {});
+  },
+  sync: function (arg, ok, fail) { this.post('sync', arg, ok, fail); },
+  call: function (fn, arg, ok, fail) { this.post(fn, arg, ok, fail); }
+};
+
+/**
+ * 같은 브라우저 안에서 서버를 흉내낸다.
+ * Apps Script 없이 테스트할 때와, 한 기기에서 탭 두 개로 겨룰 때 쓴다.
+ * 롱폴링도 흉내내어 새 소식이 생길 때까지 기다린다.
+ */
+var LocalTransport = {
+  name: 'local',
+  latency: 0,
+  sync: function (arg, ok) {
+    var self = this;
+    var start = Date.now();
+    var attempt = function () {
+      var res;
+      try { res = self.server(arg); } catch (e) { ok({ error: String(e) }); return; }
+      if (res.fresh || !arg.h || Date.now() - start >= arg.h) { ok(res); return; }
+      setTimeout(attempt, 30);
+    };
+    setTimeout(attempt, Math.max(8, this.latency));
+  },
+  call: function (fn, arg, ok) {
+    setTimeout(function () {
+      ok(fn === 'getScores' ? [] : (fn === 'getRoomInfo' ? { n: 0, max: 12 } : null));
+    }, 1);
+  },
+  server: function (p) {
+    var now = Date.now();
+    var mkey = 'lt|M|' + p.r, skey = 'lt|S|' + p.r;
+    localStorage.setItem('lt|P|' + p.r + '|' + p.i,
+      JSON.stringify({ t: now, s: p.s, e: p.e, b: p.b, g: p.g }));
+    var members = (localStorage.getItem(mkey) || '').split(',').filter(Boolean);
+    if (members.indexOf(p.i) < 0) { members.push(p.i); localStorage.setItem(mkey, members.join(',')); }
+    var seed = localStorage.getItem(skey);
+    if (!seed) { seed = String((Math.random() * 0x7FFFFFFF) | 0); localStorage.setItem(skey, seed); }
+    var players = [], live = [], fresh = false;
+    for (var i = 0; i < members.length; i++) {
+      var raw = localStorage.getItem('lt|P|' + p.r + '|' + members[i]);
+      if (!raw) continue;
+      var d = JSON.parse(raw);
+      if (now - d.t > 8000) { localStorage.removeItem('lt|P|' + p.r + '|' + members[i]); continue; }
+      live.push(members[i]);
+      if (members[i] === p.i) continue;
+      if (d.t > (p.since || 0)) fresh = true;
+      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g });
+    }
+    if (live.length <= 1) fresh = true;
+    live.sort();
+    localStorage.setItem(mkey, live.join(','));
+    return { t: now, seed: Number(seed), p: players, host: live[0] || p.i, n: live.length, fresh: fresh };
+  }
+};
+</script>
+
+<script>
+'use strict';
+/* =========================================================================
+   WebSocket 실시간 모드 (server/ 의 권위 서버에 붙는다)
+
+   Apps Script 폴링과 달리 여기서는 서버가 모든 것을 판정한다 - diepcustom 과 같은 구조.
+     · 클라이언트는 입력만 보낸다
+     · 서버가 25tps 로 시뮬레이션하고 화면에 보이는 엔티티만 내려준다
+     · 클라이언트는 스냅샷 두 개를 보간해서 그린다 (60ms 뒤를 그려 끊김을 없앤다)
+     · 내 탱크만 로컬에서 미리 움직여 두고(예측) 서버 값으로 부드럽게 교정한다
+   ========================================================================= */
+
+/* 프로토콜 (server/protocol.js 와 반드시 일치) */
+var C_JOIN = 0, C_INPUT = 1, C_STAT = 2, C_TANK = 3, C_PING = 4, C_RESPAWN = 5;
+var S_WELCOME = 0, S_SNAPSHOT = 1, S_SELF = 2, S_ROSTER = 3, S_PONG = 4, S_DIED = 5;
+var K_TANK = 0, K_SHAPE = 1, K_PROJ = 2;
+var ENT_BYTES = 14;
+
+/* 색 팔레트 - server/protocol.js 의 COLOR_IDX 순서 */
+var NET_COLORS = [
+  COLOR.Tank, COLOR.EnemyTank, COLOR.EnemySquare, COLOR.EnemyTriangle,
+  COLOR.EnemyPentagon, COLOR.EnemyCrasher, COLOR.NecromancerSquare, COLOR.Shiny
+];
+
+var INTERP_MS = 60;      // 이만큼 과거를 그린다 (스냅샷 1.5개 분량)
+var SELF_CORRECT = 0.16; // 내 탱크 예측 오차를 흡수하는 시간(초)
+
+var Ws = {
+  sock: null, url: '', name: '',
+  connected: false, joined: false,
+  myId: 0, seed: 1, arenaHalf: ARENA_HALF, tps: 25,
+  rtt: 0, ping: 0, lastPing: 0, myEnt: 0,
+  serverTick: 0, lastSnapAt: 0, snapInterval: 40,
+  roster: Object.create(null),
+  onOpen: null, onClose: null, onDied: null,
+  sendAt: 0, sendHz: 30,
+  bytesIn: 0, bytesOut: 0, rateAt: 0, kbps: 0,
+
+  connect: function (url, name, cb) {
+    var self = this;
+    this.url = url; this.name = name;
+    this.close();
+    var sock;
+    try { sock = new WebSocket(url); } catch (e) { cb && cb(false, String(e)); return; }
+    sock.binaryType = 'arraybuffer';
+    this.sock = sock;
+
+    sock.onopen = function () {
+      self.connected = true;
+      self.sendJoin(name);
+      self.pingLoop();
+      cb && cb(true);
+      self.onOpen && self.onOpen();
+    };
+    sock.onmessage = function (ev) {
+      self.bytesIn += ev.data.byteLength;
+      self.handle(new DataView(ev.data));
+    };
+    sock.onerror = function () { /* onclose 에서 처리 */ };
+    sock.onclose = function (e) {
+      var was = self.connected;
+      self.connected = false; self.joined = false;
+      if (!was) cb && cb(false, '연결 실패 (' + (e.code || '?') + ')');
+      self.onClose && self.onClose(e);
+    };
+  },
+
+  close: function () {
+    if (this.sock) { try { this.sock.close(); } catch (e) {} }
+    this.sock = null; this.connected = false; this.joined = false;
+    clearTimeout(this._pingT);
+  },
+
+  /* ------------------------------------------------------------- 송신 */
+  raw: function (buf) {
+    if (!this.sock || this.sock.readyState !== 1) return;
+    this.sock.send(buf);
+    this.bytesOut += buf.byteLength;
+  },
+
+  sendJoin: function (name) {
+    var nb = new TextEncoder().encode(name.slice(0, 16));
+    var buf = new Uint8Array(2 + nb.length);
+    buf[0] = C_JOIN; buf[1] = nb.length;
+    buf.set(nb, 2);
+    this.raw(buf.buffer);
+    this.joined = true;
+  },
+
+  sendInput: function (t) {
+    if (!this.joined) return;
+    var buf = new ArrayBuffer(8), v = new DataView(buf);
+    v.setUint8(0, C_INPUT);
+    v.setInt16(1, clamp(Math.round(Input.aimX - t.x), -32000, 32000), true);
+    v.setInt16(3, clamp(Math.round(Input.aimY - t.y), -32000, 32000), true);
+    v.setUint8(5, (Input.fire ? 1 : 0) | (Input.repel ? 2 : 0) | (Input.autoSpin ? 4 : 0));
+    v.setInt8(6, Math.round(clamp(Input.moveX, -1, 1) * 100));
+    v.setInt8(7, Math.round(clamp(Input.moveY, -1, 1) * 100));
+    this.raw(buf);
+  },
+
+  sendStat: function (i) { var b = new Uint8Array([C_STAT, i]); this.raw(b.buffer); },
+  sendTank: function (id) { var b = new Uint8Array([C_TANK, id]); this.raw(b.buffer); },
+  sendRespawn: function () { var b = new Uint8Array([C_RESPAWN]); this.raw(b.buffer); },
+
+  pingLoop: function () {
+    var self = this;
+    var tick = function () {
+      if (!self.connected) return;
+      var buf = new ArrayBuffer(5), v = new DataView(buf);
+      v.setUint8(0, C_PING);
+      v.setUint32(1, (performance.now() | 0) >>> 0, true);
+      self.lastPing = performance.now();
+      self.raw(buf);
+      self._pingT = setTimeout(tick, 1000);
+    };
+    tick();
+  },
+
+  /* ------------------------------------------------------------- 수신 */
+  handle: function (v) {
+    switch (v.getUint8(0)) {
+      case S_WELCOME: {
+        this.myId = v.getUint32(1, true);
+        this.seed = v.getUint32(5, true);
+        this.arenaHalf = v.getUint32(9, true);
+        this.tps = v.getUint8(13) || 25;
+        this.snapInterval = 1000 / this.tps;
+        World.half = this.arenaHalf;
+        break;
+      }
+      case S_SNAPSHOT: Snap.apply(v); break;
+      case S_SELF: this.applySelf(v); break;
+      case S_ROSTER: this.applyRoster(v); break;
+      case S_PONG: this.rtt = performance.now() - this.lastPing; this.ping = Math.round(this.rtt); break;
+      case S_DIED: {
+        var o = 1;
+        var score = v.getUint32(o, true); o += 4;
+        var level = v.getUint16(o, true); o += 2;
+        var kills = v.getUint16(o, true); o += 2;
+        var n = v.getUint8(o); o += 1;
+        var killer = '';
+        for (var i = 0; i < n; i++) killer += String.fromCharCode(v.getUint8(o + i));
+        try { killer = decodeURIComponent(escape(killer)); } catch (e) {}
+        this.onDied && this.onDied({ score: score, level: level, kills: kills, killer: killer });
+        break;
+      }
+    }
+  },
+
+  /** 내 탱크의 권위 상태 - 예측값을 여기에 맞춘다 */
+  applySelf: function (v) {
+    var t = World.player;
+    if (!t) return;
+    var o = 1;
+    this.serverTick = v.getUint32(o, true); o += 4;
+    this.myEnt = v.getUint16(o, true); o += 2;
+    var sx = v.getFloat32(o, true); o += 4;
+    var sy = v.getFloat32(o, true); o += 4;
+    var svx = v.getFloat32(o, true); o += 4;
+    var svy = v.getFloat32(o, true); o += 4;
+    t.scoreVal = v.getUint32(o, true); o += 4;
+    t.health = v.getUint16(o, true); o += 2;
+    t.maxHealth = v.getUint16(o, true) || 1; o += 2;
+    var lvl = v.getUint8(o); o += 1;
+    var defId = v.getUint8(o); o += 1;
+    t.statsAvailable = v.getUint8(o); o += 1;
+    var changed = false;
+    for (var i = 0; i < 8; i++) { var s = v.getUint8(o + i); if (t.stat[i] !== s) { t.stat[i] = s; changed = true; } }
+    o += 8;
+    t.opacity = v.getUint8(o) / 255;
+
+    if (t.def.id !== defId && TANK_BY_ID[defId]) { t.def = TANK_BY_ID[defId]; World.buildBarrels(t); changed = true; }
+    if (t.level !== lvl || changed) { t.level = lvl; calcStats(t, false); }
+    t.alive = true; t.dying = 0;
+
+    /* 예측 오차 교정 */
+    var dx = sx - t.x, dy = sy - t.y;
+    t.vx = svx; t.vy = svy;
+    if (dx * dx + dy * dy > 700 * 700) { t.x = sx; t.y = sy; t.corrX = t.corrY = 0; t.corrT = 0; }
+    else { t.corrX = dx; t.corrY = dy; t.corrT = SELF_CORRECT; }
+  },
+
+  applyRoster: function (v) {
+    var n = v.getUint16(1, true), o = 3;
+    var next = Object.create(null);
+    for (var i = 0; i < n; i++) {
+      var id = v.getUint16(o, true); o += 2;
+      var score = v.getUint32(o, true); o += 4;
+      var level = v.getUint8(o); o += 1;
+      var def = v.getUint8(o); o += 1;
+      var rx = v.getInt16(o, true) * 4; o += 2;
+      var ry = v.getInt16(o, true) * 4; o += 2;
+      var nb = v.getUint8(o); o += 1;
+      var bytes = new Uint8Array(v.buffer, v.byteOffset + o, nb); o += nb;
+      var name = '';
+      try { name = new TextDecoder().decode(bytes); } catch (e) { name = '?'; }
+      next[id] = { id: id, name: name, score: score, level: level, def: def, x: rx, y: ry };
+    }
+    this.roster = next;
+  },
+
+  /** 매 프레임 */
+  update: function (dt) {
+    if (!this.connected) return;
+    var t = World.player;
+    if (t && t.alive) {
+      var now = performance.now();
+      if (now - this.sendAt >= 1000 / this.sendHz) { this.sendAt = now; this.sendInput(t); }
+    }
+    if (performance.now() - this.rateAt > 1000) {
+      this.kbps = Math.round((this.bytesIn + this.bytesOut) / 1024);
+      this.bytesIn = this.bytesOut = 0;
+      this.rateAt = performance.now();
+    }
+  }
+};
+
+/* =========================================================================
+   스냅샷 -> 화면
+   서버가 준 엔티티를 World 배열에 그대로 채워 기존 렌더러가 쓰게 한다.
+   두 스냅샷 사이를 보간하므로 25tps 로 받아도 화면은 부드럽다.
+   ========================================================================= */
+var Snap = {
+  map: new Map(),
+  prevAt: 0, nextAt: 0,
+  _rec: { id: 0, kind: 0, sides: 0, flags: 0, sub: 0, x: 0, y: 0, angle: 0, r: 0, color: 0, health: 0 },
+
+  reset: function () {
+    this.map.forEach(function (e) { release(e); });
+    this.map.clear();
+    World.tanks.length = World.shapes.length = World.projs.length = 0;
+  },
+
+  apply: function (v) {
+    var tick = v.getUint32(1, true);
+    var count = v.getUint16(5, true);
+    var o = 7, rec = this._rec;
+    var now = performance.now();
+    this.prevAt = this.nextAt;
+    this.nextAt = now;
+
+    var seen = this._seen || (this._seen = new Set());
+    seen.clear();
+
+    for (var i = 0; i < count; i++) {
+      o = readRec(v, o, rec);
+      /* 색 0 = 이 스냅샷을 받는 본인. 내 탱크는 로컬 예측본으로 그린다 */
+      if (rec.kind === K_TANK && rec.color === 0) continue;
+      seen.add(rec.id);
+      var e = this.map.get(rec.id);
+      if (!e) { e = this.spawn(rec); this.map.set(rec.id, e); }
+      /* 이전 위치를 밀어두고 새 목표를 넣는다 */
+      e.sx = e.tx; e.sy = e.ty; e.sa = e.ta;
+      e.tx = rec.x; e.ty = rec.y; e.ta = rec.angle;
+      if (e.sx === undefined) { e.sx = e.tx; e.sy = e.ty; e.sa = e.ta; }
+      e.r = rec.r;
+      e.sides = rec.sides;
+      e.color = NET_COLORS[rec.color] || COLOR.EnemyTank;
+      e.health = rec.health; e.maxHealth = 255;
+      e.dying = (rec.flags & 1) ? 0.5 : 0;
+      if (rec.kind === K_TANK) {
+        e.opacity = (rec.flags & 2) ? 0.45 : 1;
+        var d = TANK_BY_ID[rec.sub];
+        if (d && e.def !== d) { e.def = d; applyAddons(e); }
+        e.scaleFactor = e.r / BASE_SIZE;
+        var info = Ws.roster[rec.id];
+        if (info) { e.name = info.name; e.scoreVal = info.score; e.level = info.level; }
+        e.isPlayer = (rec.color === 0);
+      } else if (rec.kind === K_PROJ) {
+        e.isStar = !!(rec.flags & 2);
+      }
+    }
+
+    /* 사라진 것 정리 */
+    var self = this;
+    this.map.forEach(function (e, id) {
+      if (!seen.has(id)) { self.map.delete(id); release(e); }
+    });
+
+    /* 렌더러가 쓰는 배열을 다시 채운다 */
+    var T = World.tanks, S = World.shapes, Pj = World.projs;
+    T.length = S.length = Pj.length = 0;
+    this.map.forEach(function (e) {
+      if (e.type === T_TANK) T.push(e); else if (e.type === T_SHAPE) S.push(e); else Pj.push(e);
+    });
+    if (World.player && World.player.alive) T.push(World.player);
+  },
+
+  spawn: function (rec) {
+    var e = alloc();
+    e.type = rec.kind === K_TANK ? T_TANK : (rec.kind === K_SHAPE ? T_SHAPE : T_PROJ);
+    e.sub = rec.kind === K_PROJ ? rec.sub : 0;
+    e.x = e.px = rec.x; e.y = e.py = rec.y; e.angle = rec.angle;
+    e.tx = rec.x; e.ty = rec.y; e.ta = rec.angle;
+    e.sx = rec.x; e.sy = rec.y; e.sa = rec.angle;
+    e.isNet = true;
+    if (e.type === T_TANK) {
+      e.def = TANK_BY_ID[rec.sub] || TANK_ROOT;
+      e.stat = new Int8Array(STAT_COUNT);
+      e.bar = [];
+      applyAddons(e);
+    } else if (e.type === T_PROJ) {
+      if (rec.sub === P_ROCKET) e.subBarrels = [{ def: ROCKET_BARREL }];
+      else if (rec.sub === P_SKIMMER) {
+        var s2 = { a: PI, o: 0, s: SKIMMER_BARREL.s, w: SKIMMER_BARREL.w, tz: 0, bu: SKIMMER_BARREL.bu };
+        e.subBarrels = [{ def: SKIMMER_BARREL }, { def: s2 }];
+      }
+      e.rocketScale = rec.r / 50;
+    }
+    return e;
+  },
+
+  /** 두 스냅샷 사이를 보간한다 */
+  interpolate: function (nowMs) {
+    var span = this.nextAt - this.prevAt;
+    if (span <= 0) span = Ws.snapInterval;
+    var a = (nowMs - INTERP_MS - this.prevAt) / span;
+    a = a < 0 ? 0 : (a > 1.6 ? 1.6 : a);
+    this.map.forEach(function (e) {
+      e.px = e.x; e.py = e.y;
+      e.x = e.sx + (e.tx - e.sx) * a;
+      e.y = e.sy + (e.ty - e.sy) * a;
+      e.angle = e.sa + angDiff(e.sa, e.ta) * (a > 1 ? 1 : a);
+      if (e.type === T_TANK && e.guards) {
+        for (var i = 0; i < e.guards.length; i++) e.guards[i].angle += e.guards[i].rate * 0.4;
+      }
+      if (e.type === T_TANK && e.turrets) {
+        for (var k = 0; k < e.turrets.length; k++) {
+          var tu = e.turrets[k];
+          if (tu.isRing) {
+            tu.base += PASSIVE_ROTATION * 0.4;
+            var rad = e.r * AUTO_TURRET_ROT_OFFSET;
+            tu.px = Math.cos(tu.base) * rad; tu.py = Math.sin(tu.base) * rad;
+            tu.angle = tu.base;
+          } else { tu.px = tu.py = 0; tu.angle = e.angle; }
+        }
+      }
+    });
+  }
+};
+
+function readRec(v, o, out) {
+  out.id = v.getUint16(o, true); o += 2;
+  var packed = v.getUint8(o); o += 1;
+  out.kind = packed & 3;
+  out.sides = (packed >> 2) & 7;
+  out.flags = (packed >> 5) & 7;
+  out.sub = v.getUint8(o); o += 1;
+  out.x = v.getInt16(o, true) * 4; o += 2;
+  out.y = v.getInt16(o, true) * 4; o += 2;
+  out.angle = v.getInt16(o, true) / 5000; o += 2;
+  out.r = v.getUint16(o, true) / 4; o += 2;
+  out.color = v.getUint8(o); o += 1;
+  out.health = v.getUint8(o); o += 1;
+  return o;
+}
+
+/** 포신 상태 없이 부가장치(가드/터렛/판)만 세팅한다 - 렌더 전용 */
+function applyAddons(t) {
+  t.guards = null; t.turrets = null; t.plate = null;
+  var names = [t.def.pre, t.def.post];
+  for (var k = 0; k < 2; k++) {
+    var a = ADDONS[names[k]];
+    if (!a) continue;
+    if (a.guards) {
+      t.guards = t.guards || [];
+      for (var i = 0; i < a.guards.length; i++) {
+        t.guards.push({ sides: a.guards[i][0], ratio: a.guards[i][1], angle: a.guards[i][2], rate: a.guards[i][3] });
+      }
+    }
+    var cnt = a.turrets || a.turretsRing || 0;
+    if (cnt) {
+      t.turrets = t.turrets || [];
+      for (i = 0; i < cnt; i++) {
+        t.turrets.push(newTurret(a.turretsRing ? TAU * (i / cnt) : 0,
+                                 a.turretsRing ? AUTO_TURRET_MINI : AUTO_TURRET, !!a.turretsRing));
+      }
+    }
+    if (a.plate) t.plate = a.plate;
+  }
+}
+</script>
+
+<script>
+'use strict';
+/* =========================================================================
+   시뮬레이션 - diepcustom 원본 공식을 그대로 사용
+   ★ 이 파일은 브라우저와 Node 서버가 함께 쓴다. DOM 을 참조하면 안 된다.
+   속도는 원본과 동일하게 "틱당 단위" 로 저장하고,
+   한 스텝이 몇 틱인지(kt = dt * TPS)만 곱해서 적분한다.
+
+     Object.ts  applyPhysics()      : |v|<0.01 -> 0, pos += v, v *= 0.9
+     Object.ts  addVelocity(a,m)    : v += polar(a, m)
+     Object.ts  maintainVelocity(a,s): addVelocity(a, s * 0.1)  => 종단속도 s
+     TankBody   velocity.add(move * movementSpeed)
+     Live.ts    applyCollision()    : 아래 collide() 에 그대로 옮김
+   ========================================================================= */
+
+/** 서버(Node)에는 Net 이 없다 */
+function hasNet() { return typeof Net !== 'undefined' && Net; }
+
+var T_TANK = 0, T_SHAPE = 1, T_PROJ = 2;
+var P_BULLET = 0, P_DRONE = 1, P_TRAP = 2, P_ROCKET = 3,
+    P_SKIMMER = 4, P_MINION = 5, P_NECRO = 6, P_SWARM = 7;
+var PSUB = {
+  bullet: P_BULLET, drone: P_DRONE, trap: P_TRAP, rocket: P_ROCKET,
+  skimmer: P_SKIMMER, minion: P_MINION, necrodrone: P_NECRO, swarm: P_SWARM
+};
+
+var TANK_BY_ID = {}, TANK_ROOT = null;
+(function () {
+  for (var i = 0; i < TANK_DEFS.length; i++) {
+    var d = TANK_DEFS[i];
+    TANK_BY_ID[d.id] = d;
+    for (var j = 0; j < d.b.length; j++) d.b[j].sub = PSUB[d.b[j].bu.t];
+  }
+  TANK_ROOT = TANK_BY_ID[0];
+  AUTO_TURRET.sub = AUTO_TURRET_MINI.sub = ROCKET_BARREL.sub =
+    SKIMMER_BARREL.sub = MINION_BARREL.sub = P_BULLET;
+})();
+
+/* ------------------------------------------------------------- 엔티티 */
+var _nextId = 1, _pool = [];
+
+function Ent() {
+  this.id = 0; this.type = 0; this.sub = 0; this.alive = false;
+  this.x = 0; this.y = 0; this.px = 0; this.py = 0; this.vx = 0; this.vy = 0;
+  this.angle = 0; this.r = 10; this.sides = 4; this.team = 0;
+  this.color = '#fff'; this.opacity = 1;
+
+  /* Live.ts */
+  this.health = 1; this.maxHealth = 1; this.damagePerTick = 0;
+  this.damageReduction = 1; this.minDmgMul = 1; this.maxDmgMul = 4;
+  this.absorb = 1; this.push = 8;
+  this.lastDamageTick = -999; this.hurt = 0;
+
+  /* Bullet.ts */
+  this.baseAccel = 0; this.baseSpeed = 0; this.movementAngle = 0;
+  this.usePosAngle = false; this.lifeLength = 0; this.spawnTick = 0;
+  this.root = null; this.bi = -1; this.barrelDef = null;
+  this.subBarrels = null; this.restCycle = true; this.rotPerTick = 0;
+  this.collisionEnd = 0; this.canEscape = true;
+
+  /* 도형 */
+  this.score = 0; this.shiny = false; this.orbitAngle = 0; this.orbitRate = 0;
+  this.rotationRate = 0; this.shapeVel = 1; this.isTurning = 0;
+  this.targetTurnAngle = 0; this.aiTarget = null; this.aiTimer = 0;
+
+  /* 탱크 */
+  this.def = null; this.name = ''; this.isBot = false; this.isPlayer = false;
+  this.isRemote = false; this.netId = '';
+  this.netAngle = 0; this.netFlags = 0;
+  this.corrX = 0; this.corrY = 0; this.corrT = 0;
+  /* 스냅샷 보간(온라인 모드) */
+  this.isNet = false; this.sx = undefined; this.sy = 0; this.sa = 0;
+  this.tx = 0; this.ty = 0; this.ta = 0; this.isStar = false;
+  this.level = 1; this.scoreVal = 0; this.statsAvailable = 0; this.statsSpent = 0;
+  this.stat = null; this.bar = null; this.guards = null; this.turrets = null;
+  this.scaleFactor = 1; this.reloadTime = 15; this.movementSpeed = 0;
+  this.regenPerTick = 0; this.kills = 0;
+  this.mvx = 0; this.mvy = 0; this.aimX = 0; this.aimY = 0;
+  this.firing = false; this.repel = false; this.autoSpin = false; this.spinAngle = 0;
+  this.ai = null; this.killer = null; this.killerId = 0;
+  this.dying = 0; this.noReward = false;
+  this._stamp = 0; this.shapeIdx = -1;
+}
+
+function alloc() {
+  var e = _pool.length ? _pool.pop() : new Ent();
+  Ent.call(e);
+  e.id = _nextId++; e.alive = true;
+  return e;
+}
+function release(e) {
+  e.alive = false; e.def = null; e.root = null; e.stat = null; e.bar = null;
+  e.killer = null; e.killerId = 0;
+  e.guards = null; e.turrets = null; e.ai = null; e.subBarrels = null; e.aiTarget = null;
+  if (_pool.length < 4096) _pool.push(e);
+}
+
+/* --------------------------------------------------------------- 월드 */
+var World = {
+  tanks: [], shapes: [], projs: [], fx: [],
+  grid: new SpatialGrid(400),
+  stamp: 1, tick: 0, tickAcc: 0, time: 0,
+  player: null, half: ARENA_HALF, seed: 1, rng: null,
+  events: [], shapeSlots: [], shapeGen: null,
+
+  init: function (opts) {
+    var i;
+    for (i = 0; i < this.tanks.length; i++) release(this.tanks[i]);
+    for (i = 0; i < this.shapes.length; i++) release(this.shapes[i]);
+    for (i = 0; i < this.projs.length; i++) release(this.projs[i]);
+    this.tanks.length = this.shapes.length = this.projs.length = this.fx.length = 0;
+    this.tick = 0; this.tickAcc = 0; this.time = 0; this.events.length = 0;
+
+    this.half = ARENA_HALF * TUNE.arenaScale;
+    this.seed = opts.seed >>> 0 || 1;
+    this.shapeCount = (opts.shapeCount != null) ? opts.shapeCount : TUNE.shapeCount;
+    this.shapeSlots.length = 0;
+
+    /* 모든 클라이언트가 같은 배치를 만들도록 시드 난수로 도형을 채운다 */
+    for (i = 0; i < this.shapeCount; i++) this.spawnShapeSlot(i, 0);
+
+    var p = this.createTank(opts.name, false);
+    p.isPlayer = true;
+    p.color = COLOR.Tank;
+    p.team = 1;
+    this.player = p;
+
+    for (i = 0; i < (opts.bots || 0); i++) {
+      var b = this.createTank(BOT_NAMES[i % BOT_NAMES.length], true);
+      b.team = 100 + i;
+      b.color = COLOR.EnemyTank;
+    }
+    return p;
+  },
+
+  /* ------------------------------------------------------------- 탱크 */
+  createTank: function (name, isBot) {
+    var t = alloc();
+    t.type = T_TANK;
+    t.def = TANK_ROOT; t.name = name; t.isBot = isBot;
+    t.stat = new Int8Array(STAT_COUNT);
+    t.level = 1; t.scoreVal = 0; t.statsSpent = 0; t.statsAvailable = 0;
+    t.maxDmgMul = 6;                       // TankBody.ts :: maxDamageMultiplier
+    t.color = COLOR.EnemyTank;
+    t.spawnTick = this.tick;
+    this.buildBarrels(t);
+    calcStats(t, true);
+    t.health = t.maxHealth;
+    var pos = this.findSpawn();
+    t.x = t.px = pos.x; t.y = t.py = pos.y;
+    t.angle = Math.random() * TAU;
+    t.aimX = t.x + Math.cos(t.angle) * 400;
+    t.aimY = t.y + Math.sin(t.angle) * 400;
+    if (isBot) t.ai = {
+      mode: 0, target: null, think: 0, jitter: Math.random() * TAU,
+      build: rndInt(0, BOT_BUILDS.length - 1), skill: rnd(0.5, 1)
+    };
+    this.tanks.push(t);
+    return t;
+  },
+
+  /** src/Native/Arena.ts :: findSpawnLocation - 다른 탱크와 겹치지 않는 위치 */
+  findSpawn: function () {
+    var h = this.half;
+    for (var n = 0; n < 20; n++) {
+      var x = Math.random() * h * 2 - h, y = Math.random() * h * 2 - h;
+      var ok = true;
+      for (var i = 0; i < this.tanks.length; i++) {
+        var t = this.tanks[i];
+        if (t.alive && dist2(t.x, t.y, x, y) < 1000 * 1000) { ok = false; break; }
+      }
+      if (ok) return { x: x, y: y };
+    }
+    return { x: Math.random() * h * 2 - h, y: Math.random() * h * 2 - h };
+  },
+
+  buildBarrels: function (t) {
+    var n = t.def.b.length, arr = new Array(n);
+    /* ShootCycle 생성자는 pos 를 reloadTime 으로 시작한다 = 장전된 상태 */
+    for (var i = 0; i < n; i++) {
+      arr[i] = { pos: t.reloadTime * t.def.b[i].rl, droneCount: 0, drones: [], index: i };
+    }
+    t.bar = arr;
+    t.guards = null; t.turrets = null;
+
+    var addonNames = [t.def.pre, t.def.post];
+    for (var k = 0; k < 2; k++) {
+      var a = ADDONS[addonNames[k]];
+      if (!a) continue;
+      if (a.guards) {
+        t.guards = t.guards || [];
+        for (i = 0; i < a.guards.length; i++) {
+          var g = a.guards[i];
+          t.guards.push({ sides: g[0], ratio: g[1], angle: g[2], rate: g[3] });
+        }
+      }
+      if (a.turrets) {
+        t.turrets = t.turrets || [];
+        for (i = 0; i < a.turrets; i++) {
+          t.turrets.push(newTurret(0, AUTO_TURRET, false));
+        }
+      }
+      if (a.turretsRing) {
+        t.turrets = t.turrets || [];
+        for (i = 0; i < a.turretsRing; i++) {
+          t.turrets.push(newTurret(TAU * (i / a.turretsRing), AUTO_TURRET_MINI, true));
+        }
+      }
+      if (a.plate) {
+        t.plate = a.plate;
+      }
+    }
+    if (!ADDONS[t.def.pre] || !ADDONS[t.def.pre].plate) {
+      if (!ADDONS[t.def.post] || !ADDONS[t.def.post].plate) t.plate = null;
+    }
+  },
+
+  /* ------------------------------------------------------------- 도형
+     src/Misc/ShapeManager.ts :: spawnShape() 의 구역/확률을 그대로 따른다.
+     멀티 동기화를 위해 슬롯 인덱스 + 세대(gen) 로 시드를 만든다. */
+  spawnShapeSlot: function (idx, gen) {
+    var rng = new Rng(hashStr(this.seed + ':' + idx + ':' + gen));
+    var h = this.half;
+    var x = Math.floor(rng.next() * (h * 2) - h);
+    var y = Math.floor(rng.next() * (h * 2) - h);
+    var rightX = h, leftX = -h, key;
+
+    if (Math.max(x, y) < rightX / 10 && Math.min(x, y) > leftX / 10) {
+      key = rng.next() <= 0.05 ? 'alphaPentagon' : 'pentagon';       // 펜타곤 둥지
+    } else if (Math.max(x, y) < rightX / 5 && Math.min(x, y) > leftX / 5) {
+      key = rng.next() < 0.2 ? 'bigCrasher' : 'crasher';             // 크래셔 구역
+    } else {
+      var r = rng.next();                                            // 일반 벌판
+      key = r < 0.04 ? 'pentagon' : (r < 0.20 ? 'triangle' : 'square');
+    }
+
+    var d = SHAPES[key], e = alloc();
+    e.type = T_SHAPE; e.shapeIdx = idx; e.shapeGen = gen; e.shapeKey = key;
+    e.team = 0;
+    e.x = e.px = x; e.y = e.py = y;
+    e.sides = d.sides; e.r = d.size;
+    e.maxHealth = e.health = d.hp;
+    e.damagePerTick = d.dmg; e.score = d.score;
+    e.absorb = d.absorb; e.push = d.push;
+    e.maxDmgMul = 4;                          // AbstractShape.ts
+    e.color = COLOR[d.color];
+    e.angle = e.orbitAngle = rng.next() * TAU;
+    e.orbitRate = (rng.next() < 0.5 ? -1 : 1) * d.orbit;
+    e.rotationRate = (rng.next() < 0.5 ? -1 : 1) * d.rot;
+    e.shapeVel = d.vel;
+    e.isCrasher = !!d.speed;
+    e.crashSpeed = d.speed || 0;
+    e.viewRange = d.view || 0;
+
+    if (rng.next() < SHINY_CHANCE) {          // Square.ts :: shiny
+      e.shiny = true; e.score *= 100;
+      e.maxHealth = e.health = e.maxHealth * 10;
+      e.color = COLOR.Shiny;
+    }
+    this.shapes.push(e);
+    this.shapeSlots[idx] = e;
+    return e;
+  },
+
+  /** 방 시드를 늦게 받았을 때 - 탱크는 그대로 두고 도형만 다시 만든다 */
+  reseedShapes: function (seed) {
+    if (this.seed === (seed >>> 0)) return;
+    this.seed = seed >>> 0;
+    for (var i = 0; i < this.shapes.length; i++) release(this.shapes[i]);
+    this.shapes.length = 0;
+    this.shapeSlots.length = 0;
+    for (i = 0; i < this.shapeCount; i++) this.spawnShapeSlot(i, 0);
+  },
+
+  /** 호스트가 바뀌었을 때 봇을 채운다 */
+  ensureBots: function (n) {
+    var have = 0;
+    for (var i = 0; i < this.tanks.length; i++) if (this.tanks[i].isBot) have++;
+    for (i = have; i < n; i++) {
+      var b = this.createTank(BOT_NAMES[i % BOT_NAMES.length], true);
+      b.team = 100 + i;
+      b.color = COLOR.EnemyTank;
+    }
+  },
+
+  killShapeSlot: function (idx) {
+    var e = this.shapeSlots[idx];
+    if (e && e.alive && !e.dying) { e.noReward = true; e.health = -1; }
+  },
+
+  boom: function (x, y, color, n, spd) {
+    var fx = this.fx;
+    if (fx.length > 300) return;
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * TAU, s = rnd(spd * 0.25, spd);
+      fx.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+                r: rnd(4, 11), c: color, t: 0, life: rnd(0.25, 0.55) });
+    }
+  }
+};
+
+function newTurret(base, def, isRing) {
+  return { base: base, def: def, isRing: isRing, angle: 0, pos: 0,
+           target: null, findTimer: 0, px: 0, py: 0, idle: true };
+}
+
+/* ------------------------------------------ 탱크 스탯 (TankBody.calculateStatData) */
+function calcStats(t, fresh) {
+  var d = t.def, s = t.stat;
+  t.scaleFactor = Math.pow(1.01, t.level - 1);
+  t.r = BASE_SIZE * t.scaleFactor;
+
+  t.damagePerTick = s[S_BODY] + 5 + (d.bd || 0);
+
+  var cache = t.maxHealth;
+  t.maxHealth = d.hp + 2 * (t.level - 1) + s[S_HP] * 20;
+  if (fresh) t.health = t.maxHealth;
+  else if (t.health === cache) t.health = t.maxHealth;
+  else if (cache > 0) t.health *= t.maxHealth / cache;
+  if (t.health > t.maxHealth) t.health = t.maxHealth;
+
+  t.regenPerTick = (t.maxHealth * 4 * s[S_REGEN] + t.maxHealth) / 25000;
+  t.reloadTime = 15 * Math.pow(0.914, s[S_RELOAD]);
+  t.movementSpeed = d.sp * 2.55 * Math.pow(1.07, s[S_SPEED]) / Math.pow(1.015, t.level - 1);
+  t.absorb = d.ab;
+  t.sides = d.sides;
+  t.push = 8;
+}
+
+/* src/Native/Camera.ts :: calculateLevelData / setLevel */
+function addScore(t, v) {
+  t.scoreVal += v;
+  var lv = t.level;
+  while (lv < MAX_PLAYER_LEVEL && t.scoreVal - levelToScore(lv + 1) >= 0) lv++;
+  if (lv !== t.level) {
+    t.statsAvailable += calculateStatCount(lv) - calculateStatCount(t.level);
+    t.level = lv;
+    calcStats(t, false);
+    if (t.isPlayer) World.events.push({ k: 'level', v: lv });
+  }
+}
+
+function upgradeStat(t, i) {
+  if (t.statsAvailable <= 0 || t.stat[i] >= MAX_STAT) return false;
+  t.stat[i]++; t.statsAvailable--; t.statsSpent++;
+  calcStats(t, false);
+  return true;
+}
+
+function upgradeTank(t, id) {
+  var d = TANK_BY_ID[id];
+  if (!d || t.def.up.indexOf(id) < 0 || t.level < d.lvl) return false;
+  destroyDrones(t);
+  t.def = d;
+  World.buildBarrels(t);
+  calcStats(t, false);
+  if (t.isPlayer) World.events.push({ k: 'tank', v: d.n });
+  return true;
+}
+
+function destroyDrones(t) {
+  if (!t.bar) return;
+  for (var i = 0; i < t.bar.length; i++) {
+    var ds = t.bar[i].drones;
+    for (var j = 0; j < ds.length; j++) if (ds[j].alive) ds[j].health = -1;
+    ds.length = 0; t.bar[i].droneCount = 0;
+  }
+}
+
+function availableUpgrades(t) {
+  var out = [], ups = t.def.up;
+  for (var i = 0; i < ups.length; i++) {
+    var d = TANK_BY_ID[ups[i]];
+    if (d && t.level >= d.lvl) out.push(d);
+  }
+  return out;
+}
+
+/* ===================================================================== */
+/*                        포신 / 발사 (Barrel.ts)                        */
+/* ===================================================================== */
+
+var _bg = { size: 0, width: 0, cx: 0, cy: 0 };
+/** Barrel.ts :: resize() - 포신 중심 좌표와 크기 */
+function barrelGeom(scaleFactor, bd, ownerAngle, out) {
+  var size = bd.s * scaleFactor;
+  var width = bd.w * scaleFactor;
+  var angle = bd.a + ownerAngle;
+  var off = bd.o * scaleFactor;
+  var dist = (bd.ds || 0) * scaleFactor;
+  out.size = size; out.width = width;
+  out.cx = Math.cos(angle) * (size / 2 + dist) - Math.sin(angle) * off;
+  out.cy = Math.sin(angle) * (size / 2 + dist) + Math.cos(angle) * off;
+  return out;
+}
+
+/** Barrel.ts :: calculateStatData */
+function bulletAccelOf(bd, stat) {
+  return (20 + (stat[S_BSPEED] || 0) * 3) * bd.bu.sp;
+}
+
+/**
+ * Barrel.ts :: shoot() + Bullet.ts 생성자
+ * owner 는 탱크이거나, 자체 포신을 가진 발사체(로켓/스키머/미니언)다.
+ */
+function shootBarrel(owner, bi, bd, stat, team, color, scaleFactor, ownerAngle, tankRoot) {
+  var bu = bd.bu, sub = bd.sub;
+  var scatter = (PI / 180) * bu.sc * (Math.random() - 0.5) * 10;
+  var angle = bd.a + scatter + ownerAngle;
+
+  /* 반동 - addVelocity(angle + PI, recoil * 2) */
+  if (bd.rc) {
+    owner.vx += Math.cos(angle + PI) * bd.rc * 2;
+    owner.vy += Math.sin(angle + PI) * bd.rc * 2;
+  }
+
+  var size = bd.s * scaleFactor;
+  var width = bd.w * scaleFactor;
+  var off = bd.o * scaleFactor;
+  var dist = (bd.ds || 0);
+
+  var p = alloc();
+  p.type = T_PROJ; p.sub = sub;
+  p.team = team; p.color = color;
+  p.root = tankRoot; p.bi = bi; p.barrelDef = bd;
+  p.spawnTick = World.tick;
+  p.movementAngle = angle;
+  p.angle = angle;
+
+  /* Bullet.ts */
+  p.r = (width / 2) * bu.sr;
+  p.sides = 1;
+  p.absorb = bu.af;
+  p.push = ((7 / 3) + stat[S_DMG]) * bu.d * bu.af;
+  p.baseAccel = bulletAccelOf(bd, stat);
+  p.baseSpeed = p.baseAccel + 30 - Math.random() * bu.sc;
+  p.maxHealth = p.health = (1.5 * stat[S_PEN] + 2) * bu.h;
+  p.damagePerTick = (7 + stat[S_DMG] * 3) * bu.d;
+  p.minDmgMul = 0.25; p.maxDmgMul = 1;
+  p.lifeLength = bu.ll * 75;
+  p.canEscape = true;
+
+  p.x = owner.x + Math.cos(angle) * size - Math.sin(angle) * off + Math.cos(angle) * dist;
+  p.y = owner.y + Math.sin(angle) * size + Math.cos(angle) * off + Math.sin(angle) * dist;
+  p.px = p.x; p.py = p.y;
+  if (bu.sd) p.sides = bu.sd;
+
+  switch (sub) {
+    case P_TRAP:            /* Trap.ts */
+      p.baseSpeed = (p.baseAccel / 2) + 30 - Math.random() * bu.sc;
+      p.baseAccel = 0;
+      p.sides = 3;
+      p.isStar = true;
+      p.collisionEnd = (bu.ll * 75) >> 3;
+      p.lifeLength = (600 * bu.ll) >> 3;
+      p.angle = Math.random() * TAU;
+      p.canEscape = false;
+      break;
+
+    case P_DRONE:
+    case P_NECRO:
+    case P_SWARM:
+    case P_MINION:          /* Drone.ts */
+      p.usePosAngle = true;
+      p.sides = 3;
+      p.push = 4;
+      p.absorb = bu.af;
+      p.baseSpeed /= 3;
+      p.minDmgMul = 1; p.maxDmgMul = 1;
+      p.lifeLength = (bu.ll === -1) ? Infinity : 88 * bu.ll;
+      p.viewRange = DRONE_VIEW_RANGE;
+      p.canEscape = false;
+      p.restCycle = true;
+      p.angle = angle;
+      if (sub === P_SWARM) { p.viewRange = SWARM_VIEW_RANGE; p.canEscape = true; }
+      if (sub === P_NECRO) {                       /* NecromancerSquare.ts */
+        p.sides = 4; p.minDmgMul = 1; p.maxDmgMul = 4; p.baseSpeed = 0;
+        p.color = COLOR.NecromancerSquare;
+      }
+      if (sub === P_MINION) {                      /* Minion.ts */
+        p.usePosAngle = false;
+        p.sides = 1;
+        p.r *= 1.2;
+        p.subBarrels = [{ def: MINION_BARREL, pos: 0, droneCount: 0, drones: [] }];
+        p.viewRange = 900;
+      }
+      if (owner.bar && owner.bar[bi]) {
+        owner.bar[bi].droneCount++;
+        owner.bar[bi].drones.push(p);
+      }
+      break;
+
+    case P_ROCKET:          /* Rocket.ts - 뒤쪽 포신의 반동으로 가속한다 */
+      p.subBarrels = [{ def: ROCKET_BARREL, pos: 0, droneCount: 0, drones: [] }];
+      p.rocketScale = p.r / 50;
+      break;
+
+    case P_SKIMMER: {       /* Skimmer.ts - 좌우로 포신 2개, 회전하며 발사 */
+      var s2 = { a: SKIMMER_BARREL.a + PI, o: 0, s: SKIMMER_BARREL.s, w: SKIMMER_BARREL.w,
+                 dl: 0, rl: SKIMMER_BARREL.rl, rc: 0, sub: P_BULLET, bu: SKIMMER_BARREL.bu };
+      p.subBarrels = [{ def: SKIMMER_BARREL, pos: 0, droneCount: 0, drones: [] },
+                      { def: s2, pos: 0, droneCount: 0, drones: [] }];
+      p.rotPerTick = (tankRoot && tankRoot.repel) ? -SKIMMER_BASE_ROTATION : SKIMMER_BASE_ROTATION;
+      p.rocketScale = p.r / 50;
+      break;
+    }
+  }
+
+  World.projs.push(p);
+  return p;
+}
+
+/** ShootCycle.tick() 을 그대로 옮긴 것. kt = 이번 스텝의 틱 수 */
+function cycleBarrel(owner, st, bd, kt, attempting, stat, team, color, scaleFactor, ownerAngle, tankRoot) {
+  var reload = owner.reloadTime * bd.rl;
+  var always = bd.ff || bd.bu.t === 'drone' || bd.bu.t === 'minion';
+
+  if (st.pos >= reload) {
+    if (!attempting && !always) { st.pos = reload; return; }
+    /* droneCount 가 정의돼 있으면 그 수를 넘을 때 발사 정지 (0 이면 아예 직사 금지) */
+    if (bd.dc !== undefined && st.droneCount >= bd.dc) { st.pos = reload; return; }
+  }
+  if (st.pos >= reload * (1 + bd.dl)) {
+    shootBarrel(owner, st.index, bd, stat, team, color, scaleFactor, ownerAngle, tankRoot);
+    st.pos = reload * bd.dl;
+  }
+  st.pos += kt;
+}
+
+/* ------------------------------------------------------------ 탱크 갱신 */
+function updateTank(t, dt, kt) {
+  if (t.dying) return;
+
+  /* TankBody.tick :: angle = atan2(mouse - pos) */
+  if (t.autoSpin) { t.spinAngle += 0.11 * kt; t.angle = t.spinAngle; }
+  else t.angle = Math.atan2(t.aimY - t.y, t.aimX - t.x);
+
+  /* 은신 (opacity) */
+  var d = t.def;
+  if (d.inv) {
+    if (t.firing) t.opacity += d.vs * kt;
+    if (t.mvx || t.mvy) t.opacity += d.vm * kt;
+    t.opacity -= d.inv * kt;
+    t.opacity = clamp(t.opacity, 0, 1);
+  } else t.opacity = 1;
+
+  /* 체력 재생 (LivingEntity.tick) */
+  if (t.health < t.maxHealth) {
+    var boost = (World.tick - t.lastDamageTick > 30 * TPS) ? TUNE.regenOutOfCombat : 1;
+    t.health = Math.min(t.maxHealth, t.health + t.regenPerTick * kt * boost);
+  }
+
+  /* 포신 */
+  var defs = d.b;
+  for (var i = 0; i < defs.length; i++) {
+    var st = t.bar[i];
+    st.index = i;
+    cycleBarrel(t, st, defs[i], kt, t.firing, t.stat, t.team, t.color, t.scaleFactor, t.angle, t);
+  }
+
+  /* 가드(스매셔/스파이크/랜드마인) 회전 */
+  if (t.guards) for (i = 0; i < t.guards.length; i++) t.guards[i].angle += t.guards[i].rate * kt;
+
+  /* 오토터렛 */
+  if (t.turrets) updateTurrets(t, dt, kt);
+
+  /* 이동: velocity.add(movement * movementSpeed) */
+  if (t.mvx || t.mvy) {
+    t.vx += t.mvx * t.movementSpeed * kt;
+    t.vy += t.mvy * t.movementSpeed * kt;
+  }
+}
+
+/** Addons.ts :: createAutoTurrets + AutoTurret.ts */
+function updateTurrets(t, dt, kt) {
+  var ts = t.turrets, n = ts.length;
+  var ringRadius = t.r * AUTO_TURRET_ROT_OFFSET;
+  for (var i = 0; i < n; i++) {
+    var tu = ts[i];
+    if (tu.isRing) {
+      tu.base += PASSIVE_ROTATION * kt;
+      tu.px = Math.cos(tu.base) * ringRadius;
+      tu.py = Math.sin(tu.base) * ringRadius;
+    } else { tu.px = 0; tu.py = 0; }
+
+    tu.findTimer -= dt;
+    if (tu.findTimer <= 0 || !tu.target || !tu.target.alive || tu.target.dying) {
+      tu.target = findTarget(t.team, t.x + tu.px, t.y + tu.py, 1700);
+      tu.findTimer = 0.3;
+    }
+    var tgt = tu.target;
+    if (tgt) {
+      tu.idle = false;
+      var want = aimPredict(t.x + tu.px, t.y + tu.py, tgt, bulletAccelOf(tu.def, t.stat));
+      tu.angle = angLerp(tu.angle, want, Math.min(1, dt * 12));
+    } else {
+      tu.idle = true;
+      tu.angle += PASSIVE_ROTATION * kt;
+    }
+
+    /* 터렛 자체 발사 사이클 */
+    var reload = t.reloadTime * tu.def.rl;
+    if (tu.pos >= reload * (1 + tu.def.dl) && !tu.idle) {
+      var host = { x: t.x + tu.px, y: t.y + tu.py, vx: 0, vy: 0, bar: null, reloadTime: t.reloadTime };
+      shootBarrel(host, -1, tu.def, t.stat, t.team, t.color, t.scaleFactor, tu.angle, t);
+      tu.pos = reload * tu.def.dl;
+    }
+    tu.pos += kt;
+  }
+}
+
+/** AI.ts :: aim prediction (근사) */
+function aimPredict(x, y, tgt, speed) {
+  var dx = tgt.x - x, dy = tgt.y - y;
+  var d = Math.sqrt(dx * dx + dy * dy);
+  var s = speed * TPS;
+  var lead = s > 1 ? Math.min(0.6, (d / s)) : 0;
+  return Math.atan2(dy + tgt.vy * TPS * lead, dx + tgt.vx * TPS * lead);
+}
+
+function findTarget(team, x, y, range) {
+  var best = null, bd = range * range, i, o;
+  var ts = World.tanks;
+  for (i = 0; i < ts.length; i++) {
+    o = ts[i];
+    if (!o.alive || o.dying || o.team === team || o.opacity < 0.2) continue;
+    var d = dist2(o.x, o.y, x, y);
+    if (d < bd) { bd = d; best = o; }
+  }
+  if (best) return best;
+  var sh = World.shapes;
+  for (i = 0; i < sh.length; i++) {
+    o = sh[i];
+    if (!o.alive || o.dying) continue;
+    var d2 = dist2(o.x, o.y, x, y);
+    if (d2 < bd) { bd = d2; best = o; }
+  }
+  return best;
+}
+
+/* ===================================================================== */
+/*                     발사체 / 도형 갱신 (원본 tick)                     */
+/* ===================================================================== */
+
+/** Bullet.tick - 첫 틱에 baseSpeed 를 더하고 이후에는 baseAccel 을 유지한다 */
+function bulletMove(p, kt) {
+  if (!p._launched) {
+    p._launched = true;
+    p.vx += Math.cos(p.movementAngle) * p.baseSpeed;
+    p.vy += Math.sin(p.movementAngle) * p.baseSpeed;
+  } else {
+    var a = p.usePosAngle ? p.angle : p.movementAngle;
+    var f = p.baseAccel * 0.1 * kt;          // maintainVelocity
+    p.vx += Math.cos(a) * f;
+    p.vy += Math.sin(a) * f;
+  }
+}
+
+function updateProjectile(p, dt, kt) {
+  var sub = p.sub, owner = p.root;
+
+  if (sub === P_DRONE || sub === P_NECRO || sub === P_SWARM || sub === P_MINION) {
+    if (!owner || !owner.alive || owner.dying) { p.health = -1; return; }
+    droneTick(p, owner, dt, kt);
+    bulletMove(p, kt);
+    return;
+  }
+
+  if (sub === P_ROCKET) {                    /* Rocket.ts */
+    bulletMove(p, kt);
+    if (World.tick - p.spawnTick >= (owner ? owner.reloadTime : 15)) {
+      var sb = p.subBarrels[0];
+      sb.index = -1;
+      cycleBarrel({ x: p.x, y: p.y, vx: 0, vy: 0, reloadTime: owner ? owner.reloadTime : 15,
+                    bar: null, _proxy: p }, sb, sb.def, kt, true,
+                  owner ? owner.stat : new Int8Array(8), p.team, p.color,
+                  p.rocketScale, p.angle, owner);
+      /* 반동을 로켓 본체에 반영 */
+      p.vx += sb._rx || 0; p.vy += sb._ry || 0;
+      sb._rx = sb._ry = 0;
+    }
+    p.angle = p.movementAngle;
+    return;
+  }
+
+  if (sub === P_SKIMMER) {                   /* Skimmer.ts */
+    bulletMove(p, kt);
+    p.angle += p.rotPerTick * kt;
+    for (var i = 0; i < p.subBarrels.length; i++) {
+      var b = p.subBarrels[i];
+      b.index = -1;
+      cycleBarrel({ x: p.x, y: p.y, vx: 0, vy: 0, reloadTime: owner ? owner.reloadTime : 15,
+                    bar: null }, b, b.def, kt, true,
+                  owner ? owner.stat : new Int8Array(8), p.team, p.color,
+                  p.rocketScale, p.angle, owner);
+    }
+    return;
+  }
+
+  /* bullet / trap */
+  bulletMove(p, kt);
+  if (sub === P_TRAP && World.tick - p.spawnTick >= p.collisionEnd) p.trapArmed = true;
+}
+
+/** Drone.tick - 원본 로직 그대로 */
+function droneTick(p, tank, dt, kt) {
+  var bd = p.barrelDef;
+  var canControl = bd ? !!bd.cd : false;
+  var usingAI = !canControl || (!tank.firing && !tank.repel);
+
+  if (usingAI) {
+    /* AI: 드론 시야 + 주인 시야 안의 대상만 노린다 (Drone.ts targetFilter) */
+    p.aiTimer -= dt;
+    if (p.aiTimer <= 0 || !p.aiTarget || !p.aiTarget.alive || p.aiTarget.dying) {
+      var t = findTarget(p.team, p.x, p.y, p.viewRange);
+      if (t && dist2(t.x, t.y, tank.x, tank.y) > p.viewRange * p.viewRange) t = null;
+      p.aiTarget = t;
+      p.aiTimer = 0.25;
+    }
+    if (p.aiTarget) {
+      p.angle = aimPredict(p.x, p.y, p.aiTarget, p.baseAccel);
+      p.restCycle = false;
+      if (p.sub === P_MINION) minionMove(p, { x: p.aiTarget.x, y: p.aiTarget.y }, true);
+      return;
+    }
+
+    /* 대상이 없으면 주인 주위를 공전 */
+    var dx = p.x - tank.x, dy = p.y - tank.y;
+    var base = p.baseAccel;
+    var unitDist = (dx * dx + dy * dy) / DRONE_MAX_RESTING_RADIUS;
+    if (unitDist <= 1 && p.restCycle) {
+      p.baseAccel /= 6;
+      p.angle += (0.01 + 0.012 * unitDist) * kt;
+    } else {
+      var offset = Math.atan2(dy, dx) + PI / 2;
+      var tx = tank.x + Math.cos(offset) * tank.r * 1.2 - p.x;
+      var ty = tank.y + Math.sin(offset) * tank.r * 1.2 - p.y;
+      p.angle = Math.atan2(ty, tx);
+      if (unitDist < 0.5) p.baseAccel /= 3;
+      p.restCycle = (tx * tx + ty * ty) <= 4 * tank.r * tank.r;
+    }
+    if (p.sub === P_MINION) minionMove(p, null, false);
+    p._restoreAccel = base;
+    return;
+  }
+
+  /* 조종 중: 주인의 마우스를 향한다 */
+  p.angle = Math.atan2(tank.aimY - p.y, tank.aimX - p.x);
+  p.restCycle = false;
+  if (canControl && tank.repel) p.angle += PI;
+  if (p.sub === P_MINION) minionMove(p, { x: tank.aimX, y: tank.aimY }, true);
+}
+
+/** Minion.tickMixin - 목표 주위를 선회하며 자체 포신으로 발사 */
+function minionMove(p, focus, shooting) {
+  if (!focus) { p.movementAngle = p.angle; return; }
+  var d = dist2(focus.x, focus.y, p.x, p.y);
+  if (d < MINION_FOCUS_RADIUS / 7) p.movementAngle = p.angle + PI;
+  else if (d < MINION_FOCUS_RADIUS) p.movementAngle = p.angle + PI / 2;
+  else p.movementAngle = p.angle;
+}
+
+function minionShoot(p, kt) {
+  if (!p.subBarrels) return;
+  var owner = p.root;
+  var b = p.subBarrels[0];
+  b.index = -1;
+  /* Minion.tickMixin: 주인이 조종 중이거나 표적이 있으면 계속 쏜다 */
+  var attempting = !!p.aiTarget || !!(owner && (owner.firing || owner.repel));
+  cycleBarrel({ x: p.x, y: p.y, vx: 0, vy: 0, reloadTime: owner ? owner.reloadTime : 15, bar: null },
+              b, b.def, kt, attempting, owner ? owner.stat : new Int8Array(8),
+              p.team, p.color, p.r / 50, p.angle, owner);
+}
+
+/** AbstractShape.tick */
+var TURN_TIMEOUT = 300;
+function updateShape(e, dt, kt) {
+  if (e.dying) return;
+  var h = World.half;
+
+  if (e.isCrasher) {                          /* Crasher.tick */
+    e.aiTimer -= dt;
+    if (e.aiTimer <= 0) {
+      e.aiTarget = findTankTarget(e.x, e.y, e.viewRange);
+      e.aiTimer = 1;
+    }
+    if (e.aiTarget && e.aiTarget.alive && !e.aiTarget.dying) {
+      var tx = e.aiTarget.x - e.x, ty = e.aiTarget.y - e.y;
+      var d = Math.sqrt(tx * tx + ty * ty) || 1;
+      e.angle = Math.atan2(ty, tx);
+      e.vx += (tx / d) * e.crashSpeed * kt;
+      e.vy += (ty / d) * e.crashSpeed * kt;
+      return;
+    }
+  }
+
+  if (e.isTurning === 0) {
+    var x = e.x, y = e.y;
+    if (x > h - 400 || x < -h + 400 || y < -h + 400 || y > h - 400) shapeTurnTo(e, PI + Math.atan2(y, x));
+    else if (x > h - 500) shapeTurnTo(e, Math.sign(e.orbitRate) * PI / 2);
+    else if (x < -h + 500) shapeTurnTo(e, -Math.sign(e.orbitRate) * PI / 2);
+    else if (y < -h + 500) shapeTurnTo(e, e.orbitRate > 0 ? 0 : PI);
+    else if (y > h - 500) shapeTurnTo(e, e.orbitRate > 0 ? PI : 0);
+  }
+  e.angle += e.rotationRate * kt;
+  e.orbitAngle += (e.orbitRate + (e.isTurning === TURN_TIMEOUT ? e.orbitRate * 10 : 0)) * kt;
+  if (e.isTurning === TURN_TIMEOUT && normAngle(e.orbitAngle - e.targetTurnAngle) < 0.2) e.isTurning -= 1;
+  else if (e.isTurning !== TURN_TIMEOUT && e.isTurning !== 0) e.isTurning = Math.max(0, e.isTurning - kt);
+
+  var f = e.shapeVel * 0.1 * kt;              // maintainVelocity(orbitAngle, shapeVelocity)
+  e.vx += Math.cos(e.orbitAngle) * f;
+  e.vy += Math.sin(e.orbitAngle) * f;
+}
+
+function shapeTurnTo(e, angle) {
+  if (normAngle(e.orbitAngle - angle) < 0.2) return;
+  e.targetTurnAngle = angle;
+  e.isTurning = TURN_TIMEOUT;
+}
+
+function findTankTarget(x, y, range) {
+  var best = null, bd = range * range, ts = World.tanks;
+  for (var i = 0; i < ts.length; i++) {
+    var o = ts[i];
+    if (!o.alive || o.dying || o.opacity < 0.2) continue;
+    var d = dist2(o.x, o.y, x, y);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+
+/* ===================================================================== */
+/*                  충돌 / 피해 (src/Entity/Live.ts)                      */
+/* ===================================================================== */
+
+function receiveDamage(e, src, amount) {
+  if (e.health <= 0.0001) { e.health = 0; return; }
+  e.health -= amount;
+  e.lastDamageTick = World.tick;
+  e.hurt = 1;
+  if (src && amount > 0) {
+    var root = src.type === T_TANK ? src : (src.root || src);
+    e.killer = root;
+    e.killerId = root ? root.id : 0;
+  }
+}
+
+/** 풀에서 재사용됐을 수 있으므로 id 까지 확인한다 */
+function validKiller(e) {
+  var k = e.killer;
+  if (!k || k.id !== e.killerId || !k.alive || k.type !== T_TANK || !k.stat) return null;
+  return k;
+}
+
+/** Live.ts :: applyCollision - 수식을 그대로 옮김 */
+function collide(e1, e2) {
+  if (e1.damageReduction === 0 && e2.damageReduction === 0) return;
+  if ((e1.damagePerTick === 0 && e1.push === 0) || (e2.damagePerTick === 0 && e2.push === 0)) return;
+
+  var common = Math.max(e2.minDmgMul, e1.minDmgMul) * Math.min(e2.maxDmgMul, e1.maxDmgMul);
+  var dF1 = (e1.damagePerTick * common) * e2.damageReduction;
+  var dF2 = (e2.damagePerTick * common) * e1.damageReduction;
+
+  var ratio = Math.max(1 - e1.health / dF2, 1 - e2.health / dF1);
+  var k = Math.min(1, 1 - ratio);
+  receiveDamage(e1, e2, dF2 * k);
+  receiveDamage(e2, e1, dF1 * k);
+}
+
+/** Object.ts :: receiveKnockback */
+function knockback(a, b) {
+  var dy = a.y - b.y, dx = a.x - b.x;
+  var ang = (dx === 0 && dy === 0) ? Math.random() * TAU : Math.atan2(dy, dx);
+  var m = a.absorb * b.push;
+  a.vx += Math.cos(ang) * m;
+  a.vy += Math.sin(ang) * m;
+}
+
+function canCollide(a, b) {
+  if (a.team === b.team) return false;
+  if (a.type === T_SHAPE && b.type === T_SHAPE) return false;
+  if (a.root && a.root === b.root) return false;
+  if (a.root === b || b.root === a) return false;
+  if (a.type === T_PROJ && a.sub === P_TRAP && !a.trapArmed && a.root === b.root) return false;
+  return true;
+}
+
+/** 빠른 탄환이 통과해버리지 않도록 이전 위치까지 이어진 선분으로 판정 */
+function sweptOverlap(a, b) {
+  var rr = a.r + b.r;
+  var dx = a.x - a.px, dy = a.y - a.py;
+  var len2 = dx * dx + dy * dy;
+  if (len2 < 1) return dist2(a.x, a.y, b.x, b.y) <= rr * rr;
+  var t = ((b.x - a.px) * dx + (b.y - a.py) * dy) / len2;
+  t = t < 0 ? 0 : (t > 1 ? 1 : t);
+  return dist2(a.px + dx * t, a.py + dy * t, b.x, b.y) <= rr * rr;
+}
+
+var _near = [];
+function collisionTick() {
+  var W = World, g = W.grid, i, n, e;
+  g.clear();
+  var all = W._all || (W._all = []);
+  all.length = 0;
+  for (i = 0, n = W.tanks.length; i < n; i++) { e = W.tanks[i]; if (e.alive && !e.dying) { g.insert(e); all.push(e); } }
+  for (i = 0, n = W.shapes.length; i < n; i++) { e = W.shapes[i]; if (e.alive && !e.dying) { g.insert(e); all.push(e); } }
+  for (i = 0, n = W.projs.length; i < n; i++) { e = W.projs[i]; if (e.alive && !e.dying) { g.insert(e); all.push(e); } }
+
+  for (i = 0, n = all.length; i < n; i++) {
+    var a = all[i];
+    if (a.dying || !a.alive || a.health <= 0) continue;
+    var stamp = ++W.stamp;
+    a._stamp = stamp;
+    var list = g.query(a.x, a.y, a.r + 220, _near, stamp);
+    for (var j = 0; j < list.length; j++) {
+      var b = list[j];
+      if (b.id < a.id || b.dying || !b.alive || b.health <= 0) continue;
+      if (!canCollide(a, b)) continue;
+      var hit = (a.type === T_PROJ) ? sweptOverlap(a, b)
+              : (b.type === T_PROJ) ? sweptOverlap(b, a)
+              : dist2(a.x, a.y, b.x, b.y) <= (a.r + b.r) * (a.r + b.r);
+      if (!hit) continue;
+      knockback(a, b);
+      knockback(b, a);
+      collide(a, b);
+    }
+  }
+}
+
+/* ------------------------------------------------------------ 사망 처리 */
+function onKill(killer, victim) {
+  if (!killer || !killer.alive || killer === victim || !killer.stat) return;
+  addScore(killer, victim.type === T_TANK ? victim.scoreVal : victim.score);
+  if (victim.type === T_TANK) {
+    killer.kills++;
+    if (killer.isPlayer) World.events.push({ k: 'kill', v: victim.name });
+  }
+  /* Necromancer: 사각형을 잡으면 드론으로 만든다 (TankBody.onKill) */
+  if (victim.type === T_SHAPE && victim.shapeKey === 'square' && killer.def && killer.def.claim && killer.bar) {
+    var max = 11 + killer.stat[S_RELOAD];
+    var cands = [];
+    for (var i = 0; i < killer.def.b.length; i++) {
+      if (killer.def.b[i].bu.t === 'necrodrone' && killer.bar[i].droneCount < max) cands.push(i);
+    }
+    if (cands.length) {
+      var bi = cands[(Math.random() * cands.length) | 0];
+      necroFromShape(killer, bi, victim);
+    }
+  }
+}
+
+/** NecromancerSquare.fromShape */
+function necroFromShape(tank, bi, shape) {
+  var bd = tank.def.b[bi];
+  var p = shootBarrel(tank, bi, bd, tank.stat, tank.team, COLOR.NecromancerSquare,
+                      tank.scaleFactor, tank.angle, tank);
+  p.sides = shape.sides;
+  p.r = shape.r;
+  p.x = p.px = shape.x; p.y = p.py = shape.y;
+  p.angle = shape.angle;
+  p.baseSpeed = 0;
+  var sdpt = shape.damagePerTick;
+  p.damagePerTick *= sdpt / 2;
+  p.health *= sdpt / 2;
+  p.maxHealth = p.health;
+  p.score = shape.score;
+  shape.noReward = true;
+}
+
+function killEntity(e) {
+  if (e.dying) return;
+  e.dying = 0.0001;
+  var killer = validKiller(e);
+
+  if (e.type === T_SHAPE) {
+    World.boom(e.x, e.y, e.color, e.shapeKey === 'alphaPentagon' ? 28 : 9,
+               e.shapeKey === 'alphaPentagon' ? 20 : 12);
+    if (!e.noReward && killer) onKill(killer, e);
+    if (hasNet() && Net.active && killer && killer.isPlayer) Net.sendShapeKill(e.shapeIdx);
+  } else if (e.type === T_PROJ) {
+    World.boom(e.x, e.y, e.color, 4, 7);
+    if (e.sub === P_DRONE || e.sub === P_NECRO || e.sub === P_MINION || e.sub === P_SWARM) {
+      var o = e.root;
+      if (o && o.bar && o.bar[e.bi]) {
+        var ds = o.bar[e.bi].drones, k = ds.indexOf(e);
+        if (k >= 0) { ds.splice(k, 1); o.bar[e.bi].droneCount = ds.length; }
+      }
+    }
+  } else {
+    World.boom(e.x, e.y, e.color, 26, 18);
+    destroyDrones(e);
+    if (killer) onKill(killer, e);
+    if (e.isPlayer) World.events.push({ k: 'death', v: killer ? killer.name : '' });
+  }
+}
+
+/* ------------------------------------------------------------ 경기장 */
+function arenaBound(e, kt) {
+  var h = World.half;
+  if (e.type === T_TANK) {
+    var out = false;
+    if (e.x < -h) { e.x = -h; out = true; } else if (e.x > h) { e.x = h; out = true; }
+    if (e.y < -h) { e.y = -h; out = true; } else if (e.y > h) { e.y = h; out = true; }
+    if (out && !e.dying) {
+      /* TankBody.tick :: 경기장 밖 피해 */
+      e.health -= (2 + e.maxHealth / 500) * kt * 0.5;
+      e.lastDamageTick = World.tick;
+    }
+  } else if (e.type === T_SHAPE) {
+    if (e.x < -h) { e.x = -h; e.vx = Math.abs(e.vx); }
+    else if (e.x > h) { e.x = h; e.vx = -Math.abs(e.vx); }
+    if (e.y < -h) { e.y = -h; e.vy = Math.abs(e.vy); }
+    else if (e.y > h) { e.y = h; e.vy = -Math.abs(e.vy); }
+  } else if (!e.canEscape) {
+    var lim = h + 100;
+    if (e.x < -lim || e.x > lim || e.y < -lim || e.y > lim) {
+      e.x = clamp(e.x, -lim, lim); e.y = clamp(e.y, -lim, lim);
+    }
+  } else {
+    var far = h + 3000;
+    if (e.x < -far || e.x > far || e.y < -far || e.y > far) e.health = -1;
+  }
+}
+
+/* --------------------------------------------------------------- 스텝 */
+World.step = function (dt) {
+  var W = this, kt = dt * TPS;
+  W.time += dt;
+  var fr = Math.pow(FRICTION, kt);
+
+  /* 1. 행동 */
+  var i, n, e;
+  for (i = 0, n = W.tanks.length; i < n; i++) {
+    e = W.tanks[i];
+    if (e.isBot && !e.dying && e.alive) botThink(e, dt);
+    if (e.alive) updateTank(e, dt, kt);
+  }
+  for (i = 0, n = W.projs.length; i < n; i++) {
+    e = W.projs[i];
+    if (e.alive && !e.dying) {
+      updateProjectile(e, dt, kt);
+      if (e.sub === P_MINION) minionShoot(e, kt);
+    }
+  }
+  for (i = 0, n = W.shapes.length; i < n; i++) {
+    e = W.shapes[i];
+    if (e.alive) updateShape(e, dt, kt);
+  }
+
+  /* 2. 적분 (Object.ts :: applyPhysics) */
+  for (var pass = 0; pass < 3; pass++) {
+    var arr = pass === 0 ? W.tanks : (pass === 1 ? W.shapes : W.projs);
+    for (i = 0, n = arr.length; i < n; i++) {
+      e = arr[i];
+      if (!e.alive) continue;
+      e.px = e.x; e.py = e.y;
+      var sp2 = e.vx * e.vx + e.vy * e.vy;
+      if (sp2 < 0.0001) { e.vx = 0; e.vy = 0; }
+      else if (e.dying) { e.vx *= 0.5; e.vy *= 0.5; }
+      e.x += e.vx * kt;
+      e.y += e.vy * kt;
+      e.vx *= fr; e.vy *= fr;
+      if (e._restoreAccel !== undefined) { e.baseAccel = e._restoreAccel; e._restoreAccel = undefined; }
+      arenaBound(e, kt);
+      if (e.hurt > 0) e.hurt = Math.max(0, e.hurt - dt * 5);
+      if (e.type === T_PROJ && !e.dying && World.tick - e.spawnTick >= e.lifeLength) e.health = -1;
+      if (e.dying) e.dying += dt * 5;
+    }
+  }
+
+  /* 3. 충돌/피해는 원본과 동일하게 25Hz 로만 */
+  W.tickAcc += kt;
+  var guard = 0;
+  while (W.tickAcc >= 1 && guard++ < 4) {
+    W.tickAcc -= 1;
+    W.tick++;
+    collisionTick();
+  }
+
+  /* 4. 정리 */
+  sweepArray(W.tanks, 0);
+  sweepArray(W.shapes, 1);
+  sweepArray(W.projs, 2);
+
+  /* 5. 파티클 */
+  var fx = W.fx;
+  for (i = fx.length - 1; i >= 0; i--) {
+    var f = fx[i];
+    f.t += dt;
+    if (f.t >= f.life) { fx[i] = fx[fx.length - 1]; fx.pop(); continue; }
+    f.x += f.vx * kt; f.y += f.vy * kt;
+    f.vx *= fr; f.vy *= fr;
+  }
+};
+
+function sweepArray(arr, kind) {
+  for (var i = arr.length - 1; i >= 0; i--) {
+    var e = arr[i];
+    if (!e.dying && e.health <= 0) killEntity(e);
+    if (e.dying >= 1) {
+      if (kind === 0) {
+        if (e.isPlayer) { e.alive = false; continue; }
+        if (e.isRemote) {
+          /* Net.peers 에 죽은 참조가 남지 않도록 반드시 dropPeer 를 거친다 */
+          if (hasNet() && Net.peers && Net.peers[e.netId] === e) Net.dropPeer(e.netId);
+          else { arr[i] = arr[arr.length - 1]; arr.pop(); release(e); }
+          continue;
+        }
+        respawnBot(e);
+        continue;
+      }
+      if (kind === 1) {                       /* 도형은 같은 슬롯에 재생성 */
+        var idx = e.shapeIdx, gen = (e.shapeGen || 0) + 1;
+        arr[i] = arr[arr.length - 1]; arr.pop();
+        release(e);
+        World.spawnShapeSlot(idx, gen);
+        continue;
+      }
+      arr[i] = arr[arr.length - 1]; arr.pop();
+      release(e);
+    }
+  }
+}
+
+function respawnBot(b) {
+  b.dying = 0; b.alive = true; b.killer = null; b.opacity = 1;
+  b.def = TANK_ROOT;
+  b.level = 1; b.scoreVal = 0; b.statsSpent = 0; b.statsAvailable = 0;
+  b.stat = new Int8Array(STAT_COUNT);
+  b.maxHealth = 0;
+  World.buildBarrels(b);
+  calcStats(b, true);
+  var pos = World.findSpawn();
+  b.x = b.px = pos.x; b.y = b.py = pos.y;
+  b.vx = b.vy = 0; b.killer = null; b.killerId = 0;
+  b.spawnTick = World.tick;
+  b.ai.mode = 0; b.ai.target = null;
+}
+
+/* ===================================================================== */
+/*                                 봇                                    */
+/* ===================================================================== */
+
+var BOT_NAMES = [
+  'Alpha', 'Bravo', 'Cosmo', 'Delta', 'Echo', 'Falcon', 'Ghost', 'Hydra',
+  'Iris', 'Jolt', 'Kilo', 'Lynx', 'Muto', 'Nova', 'Orbit', 'Pixel',
+  'Quark', 'Rogue', 'Sable', 'Tango', 'Umbra', 'Vega', 'Wisp', 'Xeno'
+];
+
+/* 스탯 투자 우선순위 */
+var BOT_BUILDS = [
+  [S_DMG, S_PEN, S_DMG, S_PEN, S_RELOAD, S_HP, S_BODY, S_SPEED, S_BSPEED, S_REGEN],
+  [S_SPEED, S_SPEED, S_BODY, S_HP, S_BODY, S_HP, S_REGEN, S_DMG, S_PEN, S_RELOAD],
+  [S_RELOAD, S_BSPEED, S_DMG, S_RELOAD, S_PEN, S_SPEED, S_HP, S_BODY, S_REGEN],
+  [S_PEN, S_HP, S_REGEN, S_DMG, S_BODY, S_RELOAD, S_SPEED, S_BSPEED],
+  [S_BSPEED, S_DMG, S_PEN, S_SPEED, S_RELOAD, S_HP, S_BODY, S_REGEN]
+];
+
+function botSpend(b) {
+  if (b.statsAvailable > 0) {
+    var order = BOT_BUILDS[b.ai.build], guard = 0;
+    while (b.statsAvailable > 0 && guard++ < 40) {
+      var did = false;
+      for (var i = 0; i < order.length; i++) {
+        if (b.stat[order[i]] < MAX_STAT && upgradeStat(b, order[i])) { did = true; break; }
+      }
+      if (!did) {
+        for (var k = 0; k < STAT_COUNT; k++) if (upgradeStat(b, k)) { did = true; break; }
+        if (!did) break;
+      }
+    }
+  }
+  var ups = availableUpgrades(b);
+  if (ups.length) upgradeTank(b, ups[(Math.random() * ups.length) | 0].id);
+}
+
+function botThink(b, dt) {
+  var ai = b.ai;
+  botSpend(b);
+  ai.think -= dt;
+
+  var hpRatio = b.health / b.maxHealth;
+  var h = World.half;
+
+  if (ai.think <= 0) {
+    ai.think = rnd(0.16, 0.32);
+    ai.jitter += rnd(-0.9, 0.9);
+
+    var view = 1700, tgt = null, best = 1e18, i, o, d;
+    var ts = World.tanks;
+    for (i = 0; i < ts.length; i++) {
+      o = ts[i];
+      if (o === b || !o.alive || o.dying || o.team === b.team || o.opacity < 0.2) continue;
+      d = dist2(o.x, o.y, b.x, b.y);
+      if (d > view * view) continue;
+      var weight = d * (o.level > b.level + 10 ? 3.5 : 1) * (o.health / o.maxHealth);
+      if (weight < best) { best = weight; tgt = o; }
+    }
+
+    if (hpRatio < 0.3 && tgt) { ai.mode = 2; ai.target = tgt; }
+    else if (tgt && hpRatio > 0.45) { ai.mode = 1; ai.target = tgt; }
+    else {
+      var sh = World.shapes, bs = null, bd = 1e18;
+      var cap = b.maxHealth * 6 + 80;
+      for (i = 0; i < sh.length; i++) {
+        o = sh[i];
+        if (!o.alive || o.dying || o.maxHealth > cap) continue;
+        d = dist2(o.x, o.y, b.x, b.y);
+        if (d < bd) { bd = d; bs = o; }
+      }
+      ai.target = bs; ai.mode = bs ? 0 : 3;
+    }
+  }
+
+  var t = ai.target;
+  if (t && (!t.alive || t.dying)) { t = ai.target = null; ai.mode = 3; }
+
+  var mx = 0, my = 0, aimx, aimy, fire = false;
+
+  if (t) {
+    var dx = t.x - b.x, dy = t.y - b.y;
+    var dd = Math.sqrt(dx * dx + dy * dy) || 1;
+    var accel = b.def.b.length ? bulletAccelOf(b.def.b[0], b.stat) : 20;
+    var ang = aimPredict(b.x, b.y, t, accel);
+    var err = (1 - ai.skill) * 0.22;
+    ang += rnd(-err, err);
+    aimx = b.x + Math.cos(ang) * dd;
+    aimy = b.y + Math.sin(ang) * dd;
+
+    if (ai.mode === 2) { mx = -dx / dd; my = -dy / dd; }
+    else {
+      var keep = (ai.mode === 1) ? 480 * b.scaleFactor : (t.r + b.r) * 0.9;
+      var s = clamp((dd - keep) / 240, -1, 1);
+      mx = dx / dd * s; my = dy / dd * s;
+      mx += -dy / dd * Math.sin(ai.jitter) * 0.45;
+      my += dx / dd * Math.sin(ai.jitter) * 0.45;
+    }
+    fire = (ai.mode === 0) ? dd < 1000 : (ai.mode === 1 ? dd < 1400 : dd < 900 && Math.random() < 0.6);
+  } else {
+    ai.jitter += dt * 0.6;
+    mx = Math.cos(ai.jitter); my = Math.sin(ai.jitter);
+    aimx = b.x + mx * 500; aimy = b.y + my * 500;
+  }
+
+  /* 경기장 안쪽으로 */
+  var edge = 700;
+  if (b.x < -h + edge) mx += 1.3; else if (b.x > h - edge) mx -= 1.3;
+  if (b.y < -h + edge) my += 1.3; else if (b.y > h - edge) my -= 1.3;
+  /* 저레벨은 펜타곤 둥지를 피한다 */
+  if (b.level < 25) {
+    var nest = h / 10 + 300;
+    var dn = Math.sqrt(b.x * b.x + b.y * b.y) || 1;
+    if (dn < nest) { mx += b.x / dn * 1.6; my += b.y / dn * 1.6; }
+  }
+
+  var ml = Math.sqrt(mx * mx + my * my);
+  if (ml > 1) { mx /= ml; my /= ml; }
+  b.mvx = mx; b.mvy = my;
+  b.aimX = aimx; b.aimY = aimy;
+  b.firing = fire;
+  b.repel = false;
+}
+</script>
+
+<script>
+'use strict';
+/* =========================================================================
+   렌더러
+   형상 수치는 전부 js_data.html(= diepcustom 저장소)에서 온다.
+   diep.io 클라이언트 자체는 비공개 WASM 이라 저장소에 렌더 코드가 없다.
+   따라서 "무엇을 어떤 크기로 그릴지"는 저장소 데이터를 그대로 따르고,
+   배경색처럼 저장소에 없는 값만 diep.io 클라이언트의 알려진 값을 쓴다.
+   ========================================================================= */
+
+/* 저장소에 없는 값 (비공개 클라이언트 소유) - diep.io 실제 화면 기준 */
+var BG_IN = '#CDCDCD';           // 경기장 안쪽
+var BG_OUT = '#B2B2B2';          // 경기장 바깥
+var GRID_LINE = 'rgba(0,0,0,0.07)';
+var GRID_CELL = 50;              // 격자 한 칸 = 탱크 반지름
+var TRAPEZOID_RATIO = 0.7;       // 사다리꼴 포신의 좁은 쪽 비율
+var STROKE_SHADE = 0.75;         // 테두리 = 본체색 * 0.75
+var BORDER_SCALE = 0.5;          // borderWidth(15) 를 선 두께로 환산
+
+var Render = {
+  ctx: null,
+  vx0: 0, vy0: 0, vx1: 0, vy1: 0,
+
+  frame: function (screen, cam, W) {
+    var ctx = screen.ctx, dpr = screen.dpr, s = cam.scale;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    /* 화면 -> 월드 가시영역 */
+    var hw = screen.w / 2 / s, hh = screen.h / 2 / s;
+    this.vx0 = cam.x - hw; this.vx1 = cam.x + hw;
+    this.vy0 = cam.y - hh; this.vy1 = cam.y + hh;
+
+    this.background(ctx, screen, cam, W);
+
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (screen.w / 2 - cam.x * s), dpr * (screen.h / 2 - cam.y * s));
+    ctx.lineJoin = 'round';
+
+    var i, n, e;
+    for (i = 0, n = W.shapes.length; i < n; i++) { e = W.shapes[i]; if (this.vis(e)) this.shape(ctx, e); }
+    for (i = 0, n = W.projs.length; i < n; i++) { e = W.projs[i]; if (this.vis(e)) this.proj(ctx, e); }
+    for (i = 0, n = W.tanks.length; i < n; i++) { e = W.tanks[i]; if (e.alive && this.vis(e)) this.tank(ctx, e); }
+
+    this.particles(ctx, W);
+
+    /* 이름 / 체력바는 화면 좌표로 그려야 크기가 일정하다 */
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.overlays(ctx, screen, cam, W);
+  },
+
+  vis: function (e) {
+    if (!e.alive) return false;
+    var m = e.r + 60;
+    return e.x + m > this.vx0 && e.x - m < this.vx1 && e.y + m > this.vy0 && e.y - m < this.vy1;
+  },
+
+  /* ------------------------------------------------------------ 배경 */
+  background: function (ctx, screen, cam, W) {
+    var s = cam.scale, h = W.half;
+    ctx.fillStyle = BG_OUT;
+    ctx.fillRect(0, 0, screen.w, screen.h);
+
+    /* 경기장 안쪽 */
+    var sx = screen.w / 2 + (-h - cam.x) * s;
+    var sy = screen.h / 2 + (-h - cam.y) * s;
+    var sw = h * 2 * s;
+    ctx.fillStyle = BG_IN;
+    ctx.fillRect(sx, sy, sw, sw);
+
+    if (!Settings.grid) return;
+    var cell = GRID_CELL * s;
+    if (cell < 6) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.strokeStyle = GRID_LINE;
+    ctx.lineWidth = 1;
+    var ox = (screen.w / 2 - cam.x * s) % cell;
+    var oy = (screen.h / 2 - cam.y * s) % cell;
+    for (var x = ox; x < screen.w; x += cell) { ctx.moveTo(x + 0.5 | 0, 0); ctx.lineTo(x + 0.5 | 0, screen.h); }
+    for (var y = oy; y < screen.h; y += cell) { ctx.moveTo(0, y + 0.5 | 0); ctx.lineTo(screen.w, y + 0.5 | 0); }
+    ctx.stroke();
+    ctx.restore();
+  },
+
+  /* ------------------------------------------------------- 다각형 경로 */
+  poly: function (ctx, x, y, r, sides, angle) {
+    ctx.beginPath();
+    if (sides <= 1) { ctx.arc(x, y, r, 0, TAU); return; }
+    if (sides === 2) {                                   // 직사각형 몸통
+      var c = Math.cos(angle), sn = Math.sin(angle), w = r * 0.6;
+      ctx.moveTo(x + c * r - sn * w, y + sn * r + c * w);
+      ctx.lineTo(x - c * r - sn * w, y - sn * r + c * w);
+      ctx.lineTo(x - c * r + sn * w, y - sn * r - c * w);
+      ctx.lineTo(x + c * r + sn * w, y + sn * r - c * w);
+      ctx.closePath();
+      return;
+    }
+    var step = TAU / sides;
+    ctx.moveTo(x + Math.cos(angle) * r, y + Math.sin(angle) * r);
+    for (var i = 1; i < sides; i++) {
+      var a = angle + step * i;
+      ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    }
+    ctx.closePath();
+  },
+
+  /** 트랩(StyleFlags.isStar) - 꼭짓점 사이가 안쪽으로 파인 별 */
+  star: function (ctx, x, y, r, sides, angle) {
+    ctx.beginPath();
+    var step = PI / sides, inner = r * 0.5;
+    for (var i = 0; i < sides * 2; i++) {
+      var rr = (i & 1) ? inner : r;
+      var a = angle + step * i;
+      var px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  },
+
+  fillStroke: function (ctx, color, lw, alpha) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = shade(color, STROKE_SHADE);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  },
+
+  /* ------------------------------------------------------------ 도형 */
+  shape: function (ctx, e) {
+    var a = 1, r = e.r;
+    if (e.dying) { a = 1 - e.dying; r *= 1 + e.dying * 0.25; }
+    this.poly(ctx, e.x, e.y, r, e.sides, e.angle);
+    var col = e.hurt > 0.05 ? mixWhite(e.color, e.hurt * 0.55) : e.color;
+    this.fillStroke(ctx, col, r * 0.16, a);
+  },
+
+  /* ---------------------------------------------------------- 발사체 */
+  proj: function (ctx, e) {
+    var a = e.opacity, r = e.r;
+    if (e.dying) { a *= 1 - e.dying; r *= 1 + e.dying * 0.3; }
+    var col = e.hurt > 0.05 ? mixWhite(e.color, e.hurt * 0.5) : e.color;
+    var lw = Math.max(1.6, r * 0.3);
+
+    if (e.sub === P_ROCKET || e.sub === P_SKIMMER) {
+      /* 자체 포신 먼저 */
+      var sc = e.rocketScale || (r / 50);
+      for (var i = 0; i < e.subBarrels.length; i++) this.barrel(ctx, e, e.subBarrels[i].def, sc, e.angle, a);
+    }
+
+    if (e.isStar) this.star(ctx, e.x, e.y, r, e.sides, e.angle);
+    else this.poly(ctx, e.x, e.y, r, e.sides, e.angle);
+    this.fillStroke(ctx, col, lw, a);
+  },
+
+  /* ------------------------------------------------------------ 포신 */
+  barrel: function (ctx, owner, bd, scaleFactor, ownerAngle, alpha, colorOverride) {
+    var size = bd.s * scaleFactor;
+    var width = bd.w * scaleFactor;
+    var off = bd.o * scaleFactor;
+    var dist = (bd.ds || 0) * scaleFactor;
+    var ang = ownerAngle + bd.a;
+    var c = Math.cos(ang), s = Math.sin(ang);
+
+    /* 포신 로컬좌표: (dist, ±w/2) ~ (dist+size, ±w/2), 수직으로 off 만큼 이동 */
+    var hw0 = width / 2, hw1 = width / 2;
+    if (bd.tz) {
+      /* trapezoidDirection 0 = 뿌리가 좁고 끝이 넓다, PI = 반대 */
+      if (Math.abs(bd.tzd) < 0.001) hw0 = width / 2 * TRAPEZOID_RATIO;
+      else hw1 = width / 2 * TRAPEZOID_RATIO;
+    }
+    var x0 = dist, x1 = dist + size;
+    ctx.beginPath();
+    ctx.moveTo(owner.x + c * x0 - s * (off - hw0), owner.y + s * x0 + c * (off - hw0));
+    ctx.lineTo(owner.x + c * x1 - s * (off - hw1), owner.y + s * x1 + c * (off - hw1));
+    ctx.lineTo(owner.x + c * x1 - s * (off + hw1), owner.y + s * x1 + c * (off + hw1));
+    ctx.lineTo(owner.x + c * x0 - s * (off + hw0), owner.y + s * x0 + c * (off + hw0));
+    ctx.closePath();
+    this.fillStroke(ctx, colorOverride || COLOR.Barrel, width * 0.18, alpha);
+  },
+
+  /**
+   * Addons.ts 의 launcher / pronounced 판.
+   * 원본에서 판은 탱크의 자식이므로 위치(offsetRatio)는 탱크 각도 방향으로 재고,
+   * 모양의 회전(angle)은 판 자신에게만 적용된다.
+   */
+  plate: function (ctx, t, p, alpha) {
+    var size = p.sizeRatio * t.r;
+    var width = p.widthRatio * t.r;
+    var off = p.offsetRatio * t.r;
+    var cx = t.x + Math.cos(t.angle) * off;
+    var cy = t.y + Math.sin(t.angle) * off;
+    var ang = t.angle + p.angle;
+    var c = Math.cos(ang), s = Math.sin(ang), half = size / 2;
+    var hw0 = width / 2 * TRAPEZOID_RATIO, hw1 = width / 2;   // -half 쪽이 좁다
+    ctx.beginPath();
+    ctx.moveTo(cx - c * half - s * -hw0, cy - s * half + c * -hw0);
+    ctx.lineTo(cx + c * half - s * -hw1, cy + s * half + c * -hw1);
+    ctx.lineTo(cx + c * half - s * hw1, cy + s * half + c * hw1);
+    ctx.lineTo(cx - c * half - s * hw0, cy - s * half + c * hw0);
+    ctx.closePath();
+    this.fillStroke(ctx, COLOR.Barrel, width * 0.18, alpha);
+  },
+
+  /**
+   * BarrelAddons.ts :: TrapLauncher - 포신 끝에 붙는 사다리꼴.
+   * size = 포신폭 * 20/42, 중심은 포신 끝 바로 바깥.
+   * (바깥쪽이 넓다는 것은 diep 클라이언트 쪽 표현이라 저장소에는 없다)
+   */
+  trapLauncher: function (ctx, owner, bd, scaleFactor, ownerAngle, alpha) {
+    var bw = bd.w * scaleFactor;
+    var bsize = bd.s * scaleFactor;
+    var len = bw * (20 / 42);
+    var off = bd.o * scaleFactor;
+    var ang = ownerAngle + bd.a;
+    var c = Math.cos(ang), s = Math.sin(ang);
+    var x0 = bsize + (bd.ds || 0) * scaleFactor, x1 = x0 + len;
+    var hw0 = bw / 2, hw1 = bw / 2 / TRAPEZOID_RATIO;
+    ctx.beginPath();
+    ctx.moveTo(owner.x + c * x0 - s * (off - hw0), owner.y + s * x0 + c * (off - hw0));
+    ctx.lineTo(owner.x + c * x1 - s * (off - hw1), owner.y + s * x1 + c * (off - hw1));
+    ctx.lineTo(owner.x + c * x1 - s * (off + hw1), owner.y + s * x1 + c * (off + hw1));
+    ctx.lineTo(owner.x + c * x0 - s * (off + hw0), owner.y + s * x0 + c * (off + hw0));
+    ctx.closePath();
+    this.fillStroke(ctx, COLOR.Barrel, bw * 0.18, alpha);
+  },
+
+  /* ------------------------------------------------------------ 탱크 */
+  tank: function (ctx, t) {
+    var a = t.opacity;
+    if (t.dying) a *= 1 - t.dying;
+    if (a <= 0.02) return;
+    if (t.isPlayer) a = Math.max(a, 0.25);           // 자기 자신은 완전히 안 보이면 곤란
+    var sf = t.scaleFactor;
+    var r = t.r * (t.dying ? 1 + t.dying * 0.25 : 1);
+
+    /* 1. 가드 (스매셔 / 스파이크 / 랜드마인) - 본체 뒤 */
+    if (t.guards) {
+      for (var i = 0; i < t.guards.length; i++) {
+        var g = t.guards[i];
+        this.poly(ctx, t.x, t.y, r * g.ratio, g.sides, g.angle);
+        this.fillStroke(ctx, COLOR.Border, r * 0.13, a);
+      }
+    }
+
+    /* 2. 포신 */
+    var defs = t.def.b;
+    for (i = 0; i < defs.length; i++) {
+      this.barrel(ctx, t, defs[i], sf, t.angle, a);
+      if (defs[i].ad === 'trapLauncher') this.trapLauncher(ctx, t, defs[i], sf, t.angle, a);
+    }
+
+    /* 3. 런처 / 프로나운스드 판 */
+    if (t.plate) this.plate(ctx, t, t.plate, a);
+
+    /* 4. 본체 */
+    var col = t.hurt > 0.05 ? mixWhite(t.color, t.hurt * 0.5) : t.color;
+    this.poly(ctx, t.x, t.y, r, t.def.sides, t.angle);
+    this.fillStroke(ctx, col, t.def.bw * sf * BORDER_SCALE, a);
+
+    /* 5. 오토터렛 - 본체 위 (StyleFlags.showsAboveParent)
+          AutoTurret.ts : size = baseSize * 탱크 scaleFactor, 색은 Color.Barrel */
+    if (t.turrets) {
+      for (i = 0; i < t.turrets.length; i++) {
+        var tu = t.turrets[i];
+        var host = { x: t.x + tu.px, y: t.y + tu.py };
+        this.barrel(ctx, host, tu.def, sf, tu.angle, a);
+        var br = AUTO_TURRET_BASE_SIZE * sf;
+        this.poly(ctx, host.x, host.y, br, 1, 0);
+        this.fillStroke(ctx, COLOR.Barrel, br * 0.34, a);
+      }
+    }
+  },
+
+  /** 미리보기용 - 탱크 전체가 셀 안에 꽉 차게 들어가도록 경계상자를 잰다 */
+  bounds: function (def) {
+    var minx = -BASE_SIZE, maxx = BASE_SIZE, miny = -BASE_SIZE, maxy = BASE_SIZE;
+    var add = function (x, y) {
+      if (x < minx) minx = x; if (x > maxx) maxx = x;
+      if (y < miny) miny = y; if (y > maxy) maxy = y;
+    };
+    var i, j, ad, g;
+    for (i = 0; i < def.b.length; i++) {
+      var bd = def.b[i];
+      var c = Math.cos(bd.a), s = Math.sin(bd.a);
+      var ext = (bd.ad === 'trapLauncher') ? bd.w * (20 / 42) : 0;
+      var x0 = (bd.ds || 0), x1 = x0 + bd.s + ext;
+      var hw = bd.w / 2 / (ext ? TRAPEZOID_RATIO : 1), off = bd.o;
+      for (j = 0; j < 4; j++) {
+        var lx = (j < 2) ? x0 : x1, ly = off + ((j % 2) ? hw : -hw);
+        add(c * lx - s * ly, s * lx + c * ly);
+      }
+    }
+    var names = [def.pre, def.post];
+    for (i = 0; i < 2; i++) {
+      ad = ADDONS[names[i]];
+      if (!ad) continue;
+      if (ad.guards) for (j = 0; j < ad.guards.length; j++) {
+        g = BASE_SIZE * ad.guards[j][1];
+        add(-g, -g); add(g, g);
+      }
+      if (ad.turretsRing) { g = BASE_SIZE * (AUTO_TURRET_ROT_OFFSET + 0.5) + 55; add(-g, -g); add(g, g); }
+      else if (ad.turrets) { add(-55, -55); add(55, 55); }
+      if (ad.plate) {
+        var pe = (ad.plate.offsetRatio + ad.plate.sizeRatio / 2) * BASE_SIZE;
+        var pw = ad.plate.widthRatio * BASE_SIZE / 2;
+        var pc = Math.cos(ad.plate.angle), ps = Math.sin(ad.plate.angle);
+        add(pc * pe - ps * pw, ps * pe + pc * pw);
+        add(pc * pe + ps * pw, ps * pe - pc * pw);
+      }
+    }
+    return { minx: minx, maxx: maxx, miny: miny, maxy: maxy };
+  },
+
+  /* ---------------------------------------------------------- 파티클 */
+  particles: function (ctx, W) {
+    var fx = W.fx;
+    if (!fx.length) return;
+    for (var i = 0; i < fx.length; i++) {
+      var f = fx[i];
+      if (f.x < this.vx0 || f.x > this.vx1 || f.y < this.vy0 || f.y > this.vy1) continue;
+      var k = 1 - f.t / f.life;
+      ctx.globalAlpha = k * 0.85;
+      ctx.fillStyle = f.c;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r * k, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  },
+
+  /* ------------------------------------------- 이름 / 체력바 (화면 좌표) */
+  overlays: function (ctx, screen, cam, W) {
+    var s = cam.scale;
+    var cx = screen.w / 2 - cam.x * s, cy = screen.h / 2 - cam.y * s;
+    ctx.textAlign = 'center';
+    ctx.lineJoin = 'round';
+
+    var i, n, e;
+    /* 도형 체력바 */
+    for (i = 0, n = W.shapes.length; i < n; i++) {
+      e = W.shapes[i];
+      if (!this.vis(e) || e.dying || e.health >= e.maxHealth) continue;
+      this.bar(ctx, cx + e.x * s, cy + (e.y + e.r + 22) * s, e.r * 2 * s, e.health / e.maxHealth);
+    }
+    /* 드론/트랩 체력바 */
+    for (i = 0, n = W.projs.length; i < n; i++) {
+      e = W.projs[i];
+      if (e.sub === P_BULLET || !this.vis(e) || e.dying || e.health >= e.maxHealth) continue;
+      this.bar(ctx, cx + e.x * s, cy + (e.y + e.r + 20) * s, e.r * 2 * s, e.health / e.maxHealth);
+    }
+    /* 탱크 */
+    for (i = 0, n = W.tanks.length; i < n; i++) {
+      e = W.tanks[i];
+      if (!e.alive || !this.vis(e) || e.dying) continue;
+      var alpha = e.isPlayer ? 1 : e.opacity;
+      if (alpha <= 0.05) continue;
+      var px = cx + e.x * s, py = cy + e.y * s, rr = e.r * s;
+      if (e.health < e.maxHealth) this.bar(ctx, px, py + rr + 24, rr * 2.1, e.health / e.maxHealth);
+
+      var fs = Math.max(11, Math.min(30, 26 * s));
+      ctx.globalAlpha = alpha;
+      ctx.font = '700 ' + fs.toFixed(0) + 'px "Ubuntu", -apple-system, sans-serif';
+      ctx.lineWidth = Math.max(2, fs * 0.22);
+      ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillStyle = '#fff';
+      var ny = py - rr - fs * 0.55;
+      ctx.strokeText(e.name, px, ny);
+      ctx.fillText(e.name, px, ny);
+      if (!e.isPlayer) {
+        var f2 = fs * 0.68;
+        ctx.font = '700 ' + f2.toFixed(0) + 'px "Ubuntu", -apple-system, sans-serif';
+        ctx.lineWidth = Math.max(1.5, f2 * 0.22);
+        var lbl = e.scoreVal >= 1000 ? (e.scoreVal / 1000).toFixed(1) + 'k' : (e.scoreVal | 0);
+        ctx.strokeText(lbl, px, ny - fs * 0.72);
+        ctx.fillText(lbl, px, ny - fs * 0.72);
+      }
+      ctx.globalAlpha = 1;
+    }
+  },
+
+  bar: function (ctx, x, y, w, ratio) {
+    if (w < 12) return;
+    var h = Math.max(4, Math.min(9, w * 0.09));
+    ctx.fillStyle = COLOR.Border;
+    roundRect(ctx, x - w / 2 - h * 0.3, y - h / 2 - h * 0.3, w + h * 0.6, h + h * 0.6, (h + h * 0.6) / 2);
+    ctx.fill();
+    ctx.fillStyle = '#85E37D';
+    roundRect(ctx, x - w / 2, y - h / 2, Math.max(h, w * clamp(ratio, 0, 1)), h, h / 2);
+    ctx.fill();
+  },
+
+  /* ---------------------------------------------------------- 미니맵 */
+  minimap: function (mctx, W, size, ws) {
+    mctx.clearRect(0, 0, size, size);
+    mctx.fillStyle = 'rgba(205,205,205,0.85)';
+    mctx.fillRect(0, 0, size, size);
+    var h = W.half, k = size / (h * 2);
+    var dot = function (wx, wy, color, r) {
+      mctx.fillStyle = color;
+      mctx.beginPath();
+      mctx.arc((wx + h) * k, (wy + h) * k, r, 0, TAU);
+      mctx.fill();
+    };
+    if (ws) {
+      /* 온라인: 화면 밖 플레이어도 서버 명단으로 전부 표시한다 */
+      for (var key in ws.roster) {
+        var r = ws.roster[key];
+        if (r.id === ws.myEnt) continue;
+        dot(r.x, r.y, COLOR.EnemyTank, 2.4);
+      }
+      if (W.player && W.player.alive) dot(W.player.x, W.player.y, COLOR.Tank, 3.4);
+      return;
+    }
+    for (var i = 0, n = W.tanks.length; i < n; i++) {
+      var e = W.tanks[i];
+      if (!e.alive || e.dying) continue;
+      dot(e.x, e.y, e.isPlayer ? COLOR.Tank : e.color, e.isPlayer ? 3.4 : 2.4);
+    }
+  },
+
+  /* --------------------------------------------- 진화 버튼용 탱크 그림 */
+  preview: function (ctx, def, w, h, color) {
+    ctx.clearRect(0, 0, w, h);
+    var b = this.bounds(def);
+    var pad = 10;
+    var sf = Math.min((w - pad * 2) / (b.maxx - b.minx), (h - pad * 2) / (b.maxy - b.miny));
+    var cxw = (b.minx + b.maxx) / 2, cyw = (b.miny + b.maxy) / 2;
+    var save = { x: w / 2 - cxw * sf, y: h / 2 - cyw * sf, angle: 0, r: BASE_SIZE * sf,
+                 scaleFactor: sf, def: def, color: color, opacity: 1, hurt: 0,
+                 guards: null, turrets: null, plate: null, dying: 0 };
+    var i, a = ADDONS[def.pre], b = ADDONS[def.post];
+    [a, b].forEach(function (ad) {
+      if (!ad) return;
+      if (ad.guards) {
+        save.guards = save.guards || [];
+        for (i = 0; i < ad.guards.length; i++) {
+          save.guards.push({ sides: ad.guards[i][0], ratio: ad.guards[i][1], angle: ad.guards[i][2], rate: 0 });
+        }
+      }
+      if (ad.turrets || ad.turretsRing) {
+        var cnt = ad.turrets || ad.turretsRing;
+        save.turrets = save.turrets || [];
+        for (i = 0; i < cnt; i++) {
+          var base = ad.turretsRing ? TAU * (i / cnt) : 0;
+          var rad = ad.turretsRing ? save.r * AUTO_TURRET_ROT_OFFSET : 0;
+          save.turrets.push({ def: ad.turretsRing ? AUTO_TURRET_MINI : AUTO_TURRET,
+                              angle: base, px: Math.cos(base) * rad, py: Math.sin(base) * rad });
+        }
+      }
+      if (ad.plate) save.plate = ad.plate;
+    });
+    this.tank(ctx, save);
+  }
+};
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+var _mixCache = Object.create(null);
+function mixWhite(hex, t) {
+  var q = (t * 8) | 0;
+  var key = hex + q;
+  var c = _mixCache[key];
+  if (c !== undefined) return c;
+  var n = parseInt(hex.slice(1), 16), k = q / 8;
+  var r = ((n >> 16) & 255), g = ((n >> 8) & 255), b = (n & 255);
+  r = (r + (255 - r) * k) | 0; g = (g + (255 - g) * k) | 0; b = (b + (255 - b) * k) | 0;
+  c = '#' + (1 << 24 | r << 16 | g << 8 | b).toString(16).slice(1);
+  _mixCache[key] = c;
+  return c;
+}
+</script>
+
+<script>
+'use strict';
+/* =========================================================================
+   부팅 / 게임 루프 / HUD
+   루프는 프레임마다 입력을 즉시 읽어 그대로 시뮬레이션에 넣는다(큐 없음).
+   보간을 쓰지 않고 최신 상태를 그대로 그리므로 화면 지연이 추가되지 않는다.
+   ========================================================================= */
+
+var Settings = {
+  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto', bots: 8, wsUrl: ''
+};
+
+var Game = {
+  running: false, paused: false, mode: 'multi', wantBots: 8, online: false, reconnects: 0,
+  last: 0, acc: 0, fps: 60, fpsAcc: 0, fpsN: 0, fpsT: 0,
+  dead: false, startedAt: 0
+};
+
+var $ = function (id) { return document.getElementById(id); };
+var el = {};
+
+/* ---------------------------------------------------------------- 부팅 */
+function boot() {
+  el.stage = $('stage');
+  el.canvas = $('game');
+  el.hud = $('hud');
+  el.menu = $('menu');
+  el.dead = $('dead');
+  el.settings = $('settings');
+  el.lbRows = $('lbRows');
+  el.statsPanel = $('statsPanel');
+  el.upgradeTree = $('upgradeTree');
+  el.utRows = $('utRows');
+  el.scoreFill = $('scoreFill');
+  el.scoreText = $('scoreText');
+  el.levelFill = $('levelFill');
+  el.levelText = $('levelText');
+  el.nameTag = $('nameTag');
+  el.minimap = $('minimap');
+  el.perf = $('perf');
+  el.toast = $('toast');
+  el.touchUI = $('touchUI');
+  el.stickL = $('stickL');
+  el.stickR = $('stickR');
+  el.mctx = el.minimap.getContext('2d');
+
+  loadSettings();
+  Screen.init(el.canvas, el.stage);
+  Screen.setMode(Settings.ratio);
+  Screen.setQuality(Settings.quality);
+  Input.init(el.stage, Screen);
+
+  buildStatPanel();
+  wireMenu();
+  wireSettings();
+  renderHighScores(window.BOOT_SCORES || []);
+
+  UIEvents.onStatKey = function (i) { tryStat(i); };
+  UIEvents.onUpgradeKey = function (i) { tryUpgradeIndex(i); };
+  UIEvents.onToggle = function () { refreshQuickButtons(); };
+  UIEvents.onStick = function () { updateSticks(); };
+  UIEvents.onRtc = function () {
+    if (Rtc.open) toast('브라우저 직통 연결 ' + Rtc.open + '명 (' + Math.round(Rtc.bestRtt) + 'ms)');
+  };
+  UIEvents.onTransport = function (report) {
+    if (report) toast('전송 방식 측정 · ' + report + ' → ' + Net.transportName);
+  };
+  UIEvents.onBecameHost = function () {
+    if (Game.wantBots) { World.ensureBots(Game.wantBots); toast('호스트가 되었습니다'); }
+  };
+
+  requestAnimationFrame(loop);
+}
+
+/* ------------------------------------------------------------ 설정 저장 */
+function loadSettings() {
+  try {
+    var raw = localStorage.getItem('diepArena.settings');
+    if (raw) {
+      var s = JSON.parse(raw);
+      for (var k in s) if (Settings.hasOwnProperty(k)) Settings[k] = s[k];
+    }
+    var n = localStorage.getItem('diepArena.name');
+    if (n) $('nameInput').value = n;
+  } catch (e) { /* 무시 */ }
+}
+function saveSettings() {
+  try { localStorage.setItem('diepArena.settings', JSON.stringify(Settings)); } catch (e) { }
+}
+
+/* ------------------------------------------------------------ 메뉴 */
+function wireMenu() {
+  $('ratioSel').value = Settings.ratio;
+  $('qualSel').value = String(Settings.quality);
+  $('botSel').value = String(Settings.bots);
+  $('ratioSel').onchange = function () { Settings.ratio = this.value; Screen.setMode(this.value); saveSettings(); };
+  $('qualSel').onchange = function () { Settings.quality = +this.value; Screen.setQuality(+this.value); saveSettings(); };
+  $('botSel').onchange = function () { Settings.bots = +this.value; saveSettings(); };
+
+  $('wsInput').value = Settings.wsUrl || defaultWsUrl();
+  $('wsInput').onchange = function () { Settings.wsUrl = this.value.trim(); saveSettings(); };
+  $('liveBtn').onclick = function () { startOnline(); };
+  $('playBtn').onclick = function () { startGame('multi'); };
+  $('soloBtn').onclick = function () { startGame('single'); };
+  $('againBtn').onclick = function () {
+    el.dead.classList.add('hidden');
+    if (Game.online) { Game.dead = false; Game.startedAt = performance.now(); Ws.sendRespawn(); }
+    else startGame(Game.mode);
+  };
+  $('menuBtn').onclick = showMenu;
+
+  $('btnAutoFire').onclick = function () { Input.autoFire = !Input.autoFire; refreshQuickButtons(); };
+  $('btnAutoSpin').onclick = function () { Input.autoSpin = !Input.autoSpin; refreshQuickButtons(); };
+  $('btnFull').onclick = toggleFullscreen;
+  $('btnMenu').onclick = function () { el.settings.classList.remove('hidden'); };
+
+  refreshRoomInfo();
+}
+
+/** 이 페이지를 서버가 직접 주고 있다면 같은 호스트로 붙는다 */
+function defaultWsUrl() {
+  var h = location.host;
+  if (!h || location.protocol === 'file:' || /googleusercontent|script\.google/.test(h)) return '';
+  return (location.protocol === 'https:' ? 'wss://' : 'ws://') + h;
+}
+
+/* ------------------------------------------------------- 실시간 서버 */
+function startOnline() {
+  var name = ($('nameInput').value || '').trim().slice(0, 16) || 'unnamed';
+  var url = ($('wsInput').value || '').trim() || defaultWsUrl();
+  if (!url) { toast('서버 주소를 입력하세요 (wss://...)'); return; }
+  Settings.wsUrl = url;
+  try { localStorage.setItem('diepArena.name', name); } catch (e) { }
+  saveSettings();
+
+  Net.leave();
+  $('roomStatus').textContent = '서버에 연결하는 중…';
+
+  Ws.onDied = function (info) { onOnlineDeath(info); };
+  Ws.onClose = function () {
+    /* Cloud Run 은 요청 타임아웃(최대 60분)에 걸려 끊어진다. 자동으로 다시 붙는다. */
+    if (!Game.online) return;
+    if (Game.reconnects >= 6) {
+      toast('서버 연결이 끊어졌습니다');
+      Game.online = false; Game.running = false;
+      showMenu();
+      return;
+    }
+    Game.reconnects++;
+    toast('연결이 끊어져 다시 붙는 중… (' + Game.reconnects + ')');
+    setTimeout(function () {
+      if (!Game.online) return;
+      Ws.connect(url, name, function (okAgain) {
+        if (okAgain) { Game.reconnects = 0; Snap.reset(); toast('다시 연결되었습니다'); }
+      });
+    }, Math.min(8000, 700 * Game.reconnects));
+  };
+  Game.reconnects = 0;
+  Ws.connect(url, name, function (okConn, err) {
+    if (!okConn) {
+      $('roomStatus').classList.add('off');
+      $('roomStatus').innerHTML = '실시간 서버 <b>연결 실패</b> — ' + escapeHtml(err || '') +
+        '<br>방화벽에 막혔다면 아래 공용 방을 쓰세요';
+      return;
+    }
+    beginOnline(name);
+  });
+}
+
+function beginOnline(name) {
+  el.menu.classList.add('hidden');
+  el.dead.classList.add('hidden');
+  el.hud.classList.remove('hidden');
+  el.perf.style.display = Settings.fps ? '' : 'none';
+
+  Snap.reset();
+  World.tanks.length = World.shapes.length = World.projs.length = World.fx.length = 0;
+  var p = World.createTank(name, false);
+  p.isPlayer = true; p.color = COLOR.Tank; p.team = 1;
+  World.player = p;
+
+  Game.online = true;
+  Game.mode = 'live';
+  Game.dead = false;
+  Game.running = true;
+  Game.startedAt = performance.now();
+  Game.last = performance.now();
+  Cam.update(p.x, p.y, p.def.ff, p.level, Screen, true);
+  buildUpgradeTree();
+  refreshQuickButtons();
+  el.nameTag.textContent = name;
+  toast('실시간 서버 접속됨');
+}
+
+function onOnlineDeath(info) {
+  if (Game.dead) return;
+  Game.dead = true;
+  var secs = ((performance.now() - Game.startedAt) / 1000) | 0;
+  $('deadStats').innerHTML =
+    '<div><b>' + (info.score | 0).toLocaleString() + '</b> Score</div>' +
+    '<div>Lv ' + info.level + '</div>' +
+    '<div>' + info.kills + ' kills &middot; ' + ((secs / 60) | 0) + 'm ' + (secs % 60) + 's</div>' +
+    (info.killer ? '<div style="opacity:.6">killed by ' + escapeHtml(info.killer) + '</div>' : '');
+  el.dead.classList.remove('hidden');
+}
+
+/** 내 탱크만 로컬에서 미리 움직인다 (발사/충돌은 서버가 판정) */
+function predictSelf(dt) {
+  var t = World.player;
+  if (!t || !t.alive) return;
+  var kt = dt * TPS;
+  t.mvx = Input.moveX; t.mvy = Input.moveY;
+  t.aimX = Input.aimX; t.aimY = Input.aimY;
+  t.firing = Input.fire;
+  t.autoSpin = Input.autoSpin;
+  if (t.autoSpin) { t.spinAngle += 0.11 * kt; t.angle = t.spinAngle; }
+  else t.angle = Math.atan2(t.aimY - t.y, t.aimX - t.x);
+
+  t.vx += t.mvx * t.movementSpeed * kt;
+  t.vy += t.mvy * t.movementSpeed * kt;
+  t.px = t.x; t.py = t.y;
+  t.x += t.vx * kt; t.y += t.vy * kt;
+  var fr = Math.pow(FRICTION, kt);
+  t.vx *= fr; t.vy *= fr;
+
+  if (t.corrT > 0) {
+    var f = Math.min(1, dt / t.corrT);
+    t.x += t.corrX * f; t.y += t.corrY * f;
+    t.corrX -= t.corrX * f; t.corrY -= t.corrY * f;
+    t.corrT -= dt;
+  }
+  var h = World.half;
+  t.x = clamp(t.x, -h, h); t.y = clamp(t.y, -h, h);
+}
+
+function showMenu() {
+  el.dead.classList.add('hidden');
+  el.hud.classList.add('hidden');
+  el.menu.classList.remove('hidden');
+  Game.running = false;
+  Game.online = false;
+  Ws.close();
+  Net.leave();
+  refreshRoomInfo();
+}
+
+/** 메뉴에 공용 방 접속 인원을 보여준다 (접속 전 1회만 조회) */
+function refreshRoomInfo() {
+  var box = $('roomStatus');
+  var t = Net.transport || pickTransport(Settings.transport === 'auto' ? null : Settings.transport);
+  if (!t || !t.call) { box.textContent = '공용 방'; return; }
+  if (t === LocalTransport) {
+    box.classList.remove('off');
+    box.innerHTML = '공용 방 · <b>이 브라우저 안에서만</b> (Apps Script 로 배포하면 전체 공개)';
+    return;
+  }
+  box.textContent = '공용 방 확인 중…';
+  t.call('getRoomInfo', null, function (info) {
+    if (!info) { box.classList.add('off'); box.textContent = '공용 방 · 연결 확인 실패'; return; }
+    box.classList.remove('off');
+    box.innerHTML = '공용 방 · 지금 <b>' + (info.n | 0) + '명</b> 접속 중 (최대 ' + (info.max || 16) + '명)';
+  }, function () {
+    box.classList.add('off');
+    box.innerHTML = '공용 방 · <b>연결 실패</b> — 혼자 연습하기로 진행할 수 있습니다';
+  });
+}
+
+function wireSettings() {
+  var r2 = $('ratioSel2'), q2 = $('qualSel2');
+  r2.innerHTML = $('ratioSel').innerHTML; r2.value = Settings.ratio;
+  q2.innerHTML = $('qualSel').innerHTML; q2.value = String(Settings.quality);
+  r2.onchange = function () { Settings.ratio = this.value; Screen.setMode(this.value); $('ratioSel').value = this.value; saveSettings(); };
+  q2.onchange = function () { Settings.quality = +this.value; Screen.setQuality(+this.value); $('qualSel').value = this.value; saveSettings(); };
+  $('gridSel').value = Settings.grid ? '1' : '0';
+  $('fpsSel').value = Settings.fps ? '1' : '0';
+  $('gridSel').onchange = function () { Settings.grid = this.value === '1'; saveSettings(); };
+  $('transSel').value = Settings.transport;
+  $('transSel').onchange = function () {
+    Settings.transport = this.value; saveSettings();
+    if (Net.active) toast('다음 접속부터 적용됩니다');
+  };
+  $('fpsSel').onchange = function () { Settings.fps = this.value === '1'; el.perf.style.display = Settings.fps ? '' : 'none'; saveSettings(); };
+  $('closeSet').onclick = function () { el.settings.classList.add('hidden'); };
+}
+
+function toggleFullscreen() {
+  var d = document, e = d.documentElement;
+  if (!d.fullscreenElement && !d.webkitFullscreenElement) {
+    (e.requestFullscreen || e.webkitRequestFullscreen || function () { }).call(e);
+  } else {
+    (d.exitFullscreen || d.webkitExitFullscreen || function () { }).call(d);
+  }
+}
+
+/* ------------------------------------------------------------ 게임 시작 */
+function startGame(mode) {
+  Game.mode = mode || 'multi';
+  var name = ($('nameInput').value || '').trim().slice(0, 16) || 'unnamed';
+  try { localStorage.setItem('diepArena.name', name); } catch (e) { }
+
+  el.menu.classList.add('hidden');
+  el.dead.classList.add('hidden');
+  el.hud.classList.remove('hidden');
+  el.perf.style.display = Settings.fps ? '' : 'none';
+  Game.dead = false;
+  Game.startedAt = performance.now();
+  Game.wantBots = Settings.bots;
+
+  if (Game.mode === 'multi') {
+    Net.leave();
+    Net.onError = function (m) {
+      /* 서버에 못 닿으면 혼자라도 놀 수 있게 봇을 채운다 */
+      if (Net.errors === 4) {
+        toast('공용 방에 연결하지 못했습니다 · 혼자 진행합니다');
+        if (Settings.bots) World.ensureBots(Settings.bots);
+      }
+    };
+    Net.join(PUBLIC_ROOM, name,
+      { bots: Settings.bots, transport: Settings.transport === 'auto' ? null : Settings.transport },
+      function (seed) {
+        /* 탱크는 그대로 두고 도형 배치만 방 시드에 맞춘다 */
+        World.reseedShapes(seed);
+        if (Net.isHost && Settings.bots) World.ensureBots(Settings.bots);
+        toast('공용 방 입장 · ' + Net.peerCount + '명' + (Net.isHost ? ' (호스트)' : ''));
+      });
+    /* 시드를 기다리지 않고 바로 플레이 시작 - 호스트가 아니어도 봇은 곧 정리된다 */
+    beginWorld(name, 1, 0);
+  } else {
+    Net.leave();
+    beginWorld(name, (Math.random() * 0x7FFFFFFF) | 0, Settings.bots);
+  }
+}
+
+function beginWorld(name, seed, bots) {
+  World.init({ name: name, seed: seed, bots: bots, shapeCount: TUNE.shapeCount });
+  var p = World.player;
+  Cam.update(p.x, p.y, p.def.ff, p.level, Screen, true);
+  Game.running = true;
+  Game.last = performance.now();
+  Game.acc = 0;
+  buildUpgradeTree();
+  refreshQuickButtons();
+  el.nameTag.textContent = name;
+}
+
+/* ------------------------------------------------------------ 루프 */
+function loop(now) {
+  requestAnimationFrame(loop);
+  var dt = (now - Game.last) / 1000;
+  Game.last = now;
+  if (dt > TUNE.maxFrame) dt = TUNE.maxFrame;
+  if (dt < 0) dt = 0;
+
+  if (Game.running && Game.online) {
+    Input.sample(Screen, Cam);
+    predictSelf(dt);
+    Ws.update(dt);
+    Snap.interpolate(now);
+    var op = World.player;
+    if (op) Cam.update(op.x, op.y, op.def.ff, op.level, Screen, false);
+    Render.frame(Screen, Cam, World);
+    hud(now, dt);
+  } else if (Game.running) {
+    var p = World.player;
+    Input.sample(Screen, Cam);
+
+    if (p && p.alive && !p.dying) {
+      p.mvx = Input.moveX; p.mvy = Input.moveY;
+      p.aimX = Input.aimX; p.aimY = Input.aimY;
+      p.firing = Input.fire;
+      p.repel = Input.repel;
+      p.autoSpin = Input.autoSpin;
+    }
+
+    /* 고정 스텝으로 쪼개되 보간은 하지 않는다(지연 최소화) */
+    var left = dt, guard = 0;
+    while (left > 0.0000001 && guard++ < 6) {
+      var s = Math.min(left, TUNE.substep);
+      World.step(s);
+      left -= s;
+    }
+
+    Net.update(dt);
+    Rtc.update(dt);
+
+    if (p) {
+      var alive = p.alive && !p.dying;
+      Cam.update(alive ? p.x : Cam.x, alive ? p.y : Cam.y, p.def.ff, p.level, Screen, false);
+      if (!p.alive && !Game.dead) onPlayerDead(p);
+    }
+
+    Render.frame(Screen, Cam, World);
+    hud(now, dt);
+    drainEvents();
+  }
+
+  /* FPS */
+  Game.fpsAcc += dt; Game.fpsN++;
+  if (Game.fpsAcc >= 0.5) {
+    Game.fps = Game.fpsN / Game.fpsAcc;
+    Game.fpsAcc = 0; Game.fpsN = 0;
+  }
+}
+
+/* ------------------------------------------------------------ 사망 */
+function onPlayerDead(p) {
+  Game.dead = true;
+  if (Net.active) Net.sendDeath(p.killer && p.killer.isRemote ? p.killer.netId : '');
+  var secs = ((performance.now() - Game.startedAt) / 1000) | 0;
+  $('deadStats').innerHTML =
+    '<div><b>' + (p.scoreVal | 0).toLocaleString() + '</b> Score</div>' +
+    '<div>Lv ' + p.level + ' &middot; ' + p.def.n + '</div>' +
+    '<div>' + p.kills + ' kills &middot; ' + ((secs / 60) | 0) + 'm ' + (secs % 60) + 's</div>' +
+    (p.killer ? '<div style="opacity:.6">killed by ' + escapeHtml(p.killer.name) + '</div>' : '');
+  el.dead.classList.remove('hidden');
+
+  var t = Net.transport || pickTransport();
+  if (t.call) {
+    t.call('submitScore', { name: p.name, score: p.scoreVal | 0, level: p.level, tank: p.def.n },
+           function (list) { renderHighScores(list || []); });
+  }
+}
+
+/* ------------------------------------------------------------ HUD */
+var hudT = 0;
+function hud(now, dt) {
+  var p = World.player;
+  if (!p) return;
+
+  /* 점수 / 레벨 바 */
+  var cur = levelToScore(p.level), next = levelToScore(p.level + 1);
+  var prog = p.level >= MAX_PLAYER_LEVEL ? 1 : clamp((p.scoreVal - cur) / Math.max(1, next - cur), 0, 1);
+  el.levelFill.style.width = (prog * 100).toFixed(1) + '%';
+  el.levelText.textContent = 'Lv ' + p.level + ' ' + p.def.n;
+
+  var leader = 1;
+  for (var i = 0; i < World.tanks.length; i++) if (World.tanks[i].scoreVal > leader) leader = World.tanks[i].scoreVal;
+  el.scoreFill.style.width = (clamp(p.scoreVal / leader, 0, 1) * 100).toFixed(1) + '%';
+  el.scoreText.textContent = 'Score: ' + (p.scoreVal | 0).toLocaleString();
+
+  updateStatPanel(p);
+
+  /* 무거운 것들은 초당 10회만 */
+  hudT += dt;
+  if (hudT >= 0.1) {
+    hudT = 0;
+    updateLeaderboard(p);
+    Render.minimap(el.mctx, World, el.minimap.width, Game.online ? Ws : null);
+    if (Settings.fps) {
+      var txt = Math.round(Game.fps) + ' FPS';
+      if (Game.online) txt += ' · ' + Ws.ping + 'ms · ' + Ws.kbps + 'KB/s';
+      else if (Net.active) {
+        var rs = Rtc.status();
+        txt += rs ? (' · ' + rs + ' · ' + Net.peerCount + '명')
+                  : (' · ' + Math.round(Net.rtt) + 'ms · ' + Net.peerCount + '명' + (Net.isHost ? ' (호스트)' : ''));
+      }
+      el.perf.textContent = txt;
+    }
+    if (upgradeTreeDirty(p)) buildUpgradeTree();
+  }
+  updateSticks();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+}
+
+/* ------------------------------------------------------- 순위표 */
+var lbRowPool = [];
+function updateLeaderboard(me) {
+  var list;
+  if (Game.online) {
+    list = [];
+    for (var key in Ws.roster) {
+      var r = Ws.roster[key];
+      if (r.id === Ws.myEnt) continue;          // 내 줄은 아래에서 따로 넣는다
+      list.push({ name: r.name, scoreVal: r.score, color: COLOR.EnemyTank });
+    }
+    if (me) list.push({ name: me.name, scoreVal: me.scoreVal, color: COLOR.Tank, isMe: true });
+  } else {
+    list = World.tanks.filter(function (t) { return t.alive && !t.dying; });
+  }
+  list.sort(function (a, b) { return b.scoreVal - a.scoreVal; });
+  var n = Math.min(10, list.length);
+  var top = list.length ? Math.max(1, list[0].scoreVal) : 1;
+
+  while (lbRowPool.length < n) {
+    var d = document.createElement('div');
+    d.className = 'lb-row';
+    d.innerHTML = '<i></i><span></span>';
+    el.lbRows.appendChild(d);
+    lbRowPool.push(d);
+  }
+  for (var i = 0; i < lbRowPool.length; i++) {
+    var row = lbRowPool[i];
+    if (i >= n) { row.style.display = 'none'; continue; }
+    row.style.display = '';
+    var t = list[i];
+    row.firstChild.style.width = (clamp(t.scoreVal / top, 0.02, 1) * 100).toFixed(1) + '%';
+    row.firstChild.style.background = (t === me || t.isMe) ? COLOR.ScoreboardBar : t.color;
+    row.lastChild.textContent = (t.scoreVal | 0).toLocaleString() + '  ' + t.name;
+  }
+}
+
+/* ------------------------------------------------- 스탯 업그레이드 */
+var statEls = [];
+function buildStatPanel() {
+  el.statsPanel.innerHTML = '';
+  statEls.length = 0;
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var d = document.createElement('div');
+    d.className = 'stat';
+    d.innerHTML = '<i></i><b></b><u></u>';
+    (function (idx) { d.onclick = function () { tryStat(idx); }; })(i);
+    el.statsPanel.appendChild(d);
+    statEls.push(d);
+  }
+}
+
+/* diep 은 아래에서 위로 Health Regen -> Movement Speed 순서로 보여준다 */
+var STAT_UI_ORDER = [S_REGEN, S_HP, S_BODY, S_BSPEED, S_PEN, S_DMG, S_RELOAD, S_SPEED];
+var STAT_COLORS = ['#89FF69', '#FF7979', '#FF80D2', '#8A6EFF',
+                   '#8ABEFF', '#F177DD', '#7DE3E3', '#FFE869'];
+
+function tryStat(uiIndex) {
+  var p = World.player;
+  if (!p || !p.alive) return;
+  var s = STAT_UI_ORDER[uiIndex];
+  if (Game.online) { if (p.statsAvailable > 0 && p.stat[s] < MAX_STAT) Ws.sendStat(s); return; }
+  upgradeStat(p, s);
+}
+
+function updateStatPanel(p) {
+  var names = p.def.st || STAT_NAMES;
+  var show = p.statsAvailable > 0;
+  el.statsPanel.classList.toggle('dim', !show);
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var s = STAT_UI_ORDER[i], d = statEls[i];
+    var lv = p.stat[s];
+    if (d._lv !== lv || d._n !== names[s] || d._av !== show) {
+      d._lv = lv; d._n = names[s]; d._av = show;
+      d.firstChild.style.width = (lv / MAX_STAT * 100) + '%';
+      d.firstChild.style.background = STAT_COLORS[i];
+      d.children[1].textContent = '[' + (i + 1) + '] ' + names[s];
+      d.children[2].textContent = lv + '/' + MAX_STAT;
+      d.classList.toggle('full', lv >= MAX_STAT);
+    }
+  }
+}
+
+/* --------------------------------------------------- 탱크 진화 트리 */
+var utState = '';
+function upgradeTreeDirty(p) {
+  var ups = availableUpgrades(p);
+  var key = p.def.id + ':' + ups.map(function (d) { return d.id; }).join(',');
+  return key !== utState;
+}
+
+function buildUpgradeTree() {
+  var p = World.player;
+  if (!p) return;
+  var ups = availableUpgrades(p);
+  utState = p.def.id + ':' + ups.map(function (d) { return d.id; }).join(',');
+  el.utRows.innerHTML = '';
+  el.upgradeTree.classList.toggle('hidden', ups.length === 0);
+  if (!ups.length) return;
+
+  var keys = 'YUIOHJKL';
+  for (var i = 0; i < ups.length; i++) {
+    var d = ups[i];
+    var btn = document.createElement('div');
+    btn.className = 'ut';
+    btn.style.background = COLOR.Tank;
+    var cv = document.createElement('canvas');
+    cv.width = 132; cv.height = 100;
+    btn.appendChild(cv);
+    var sp = document.createElement('span');
+    sp.textContent = (i < keys.length ? '[' + keys[i] + '] ' : '') + d.n;
+    btn.appendChild(sp);
+    (function (id) {
+      btn.onclick = function () {
+        if (Game.online) Ws.sendTank(id); else upgradeTank(World.player, id);
+        buildUpgradeTree();
+      };
+    })(d.id);
+    el.utRows.appendChild(btn);
+    Render.preview(cv.getContext('2d'), d, cv.width, cv.height, COLOR.Tank);
+  }
+}
+
+function tryUpgradeIndex(i) {
+  var p = World.player;
+  if (!p || !p.alive) return;
+  var ups = availableUpgrades(p);
+  if (i >= 0 && i < ups.length) {
+    if (Game.online) Ws.sendTank(ups[i].id);
+    else upgradeTank(p, ups[i].id);
+    buildUpgradeTree();
+  }
+}
+
+/* ------------------------------------------------------ 터치 스틱 */
+function updateSticks() {
+  if (!Input.touch) { el.touchUI.classList.add('hidden'); return; }
+  el.touchUI.classList.remove('hidden');
+  stick(el.stickL, Input.padL);
+  stick(el.stickR, Input.padR);
+}
+function stick(node, pad) {
+  if (!pad.on) { node.classList.remove('on'); return; }
+  node.classList.add('on');
+  node.style.left = pad.ox + 'px';
+  node.style.top = pad.oy + 'px';
+  var dx = pad.x - pad.ox, dy = pad.y - pad.oy;
+  var d = Math.sqrt(dx * dx + dy * dy), max = 40;
+  if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+  node.firstChild.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+}
+
+function refreshQuickButtons() {
+  $('btnAutoFire').classList.toggle('act', Input.autoFire);
+  $('btnAutoSpin').classList.toggle('act', Input.autoSpin);
+}
+
+/* ------------------------------------------------------ 알림 / 기타 */
+var toastT = 0;
+function toast(msg) {
+  el.toast.textContent = msg;
+  el.toast.classList.add('on');
+  clearTimeout(toastT);
+  toastT = setTimeout(function () { el.toast.classList.remove('on'); }, 2200);
+}
+
+function drainEvents() {
+  var ev = World.events;
+  for (var i = 0; i < ev.length; i++) {
+    var e = ev[i];
+    if (e.k === 'kill') toast('You killed ' + e.v);
+    else if (e.k === 'tank') toast(e.v);
+  }
+  ev.length = 0;
+}
+
+function renderHighScores(list) {
+  var box = $('hsBox');
+  if (!list || !list.length) { box.innerHTML = ''; return; }
+  var h = '<div style="opacity:.5;margin-bottom:4px">최고 점수</div>';
+  for (var i = 0; i < Math.min(5, list.length); i++) {
+    h += '<div><span>' + (i + 1) + '. ' + escapeHtml(list[i].name) + '</span><span>' +
+         (list[i].score | 0).toLocaleString() + '</span></div>';
+  }
+  box.innerHTML = h;
+}
+
+TUNE.maxFrame = 1 / 12;
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
+</script>
+
