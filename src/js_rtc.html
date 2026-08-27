@@ -203,6 +203,8 @@ var Rtc = {
 
   /** 링크가 열렸을 때 역할을 정한다 */
   wire2: function (link) {
+    /* 실제로 붙었으니 죽었다고 본 게 틀렸다. 후보로 되돌린다. */
+    Net.markAlive(link.id);
     if (Net.isHost) {
       Host.start();
       Host.addClient(link);

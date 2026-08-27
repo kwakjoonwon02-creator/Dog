@@ -32,6 +32,10 @@ var FRESH_MS = 40;         // 이보다 신선하면 예측하지 않고 받은 
 var FRESH_CORRECT = 0.05;  // 직통일 때의 짧은 보정 시간
 var SNAP_DIST = 900;       // 이보다 멀면 보정 대신 순간이동
 
+/* 서버가 참가자 상태를 들고 있는 시간. src/Code.gs 의 ROOM_TTL 과 반드시 같아야 한다.
+   (이 값이 어긋나면 로컬 테스트가 실제 배포와 다른 타이밍으로 돌아 버그를 놓친다) */
+var ROOM_TTL_MS = 25000;
+
 var Net = {
   active: false,
   room: '', id: '', name: '',
@@ -97,13 +101,32 @@ var Net = {
   },
 
   /* --------------------------------------------------------- 채널 관리 */
+  /**
+   * 필요한 직통이 전부 붙었나.
+   *
+   * 판정은 호스트가 전부 하므로 연결은 별 모양이다 - 손님은 호스트 하나만 붙으면 된다.
+   * 예전에는 그물 모양으로 보고 손님도 (인원-1)개를 요구했다. 3명만 돼도 절대 만족하지
+   * 못해 손님이 40ms 마다 Apps Script 를 계속 두드렸다. 직통 핑이 2ms 여도 이 폴링이
+   * 항상 두 개씩 떠 있어 상시 렉으로 느껴진다.
+   * 죽은 걸로 표시한 사람은 세지 않는다 - 서버는 25초까지 목록에 남겨두기 때문이다.
+   */
+  allDirect: function () {
+    if (this.peerCount <= 1) return false;
+    if (!this.isHost) return Rtc.isLive(this.host);
+    for (var i = 0; i < this.members.length; i++) {
+      var m = this.members[i];
+      if (!m || m === this.id || this.deadPeers[m]) continue;
+      if (!Rtc.isLive(m)) return false;
+    }
+    return true;
+  },
+
   pump: function () {
     if (!this.active || !this.transport) return;
     var now = performance.now();
     if (now < this.backoff) return;
     /* 모든 상대와 직통이 붙었으면 Apps Script 는 발견/시그널용으로만 천천히 쓴다 */
-    var everyoneDirect = this.peerCount > 1 && Rtc.open >= this.peerCount - 1;
-    this.minGap = everyoneDirect ? 1200 : 40;
+    this.minGap = this.allDirect() ? 1200 : 40;
     /* 수신 채널은 항상 서버에 하나 걸어둔다 */
     if (this.inFlight.down === 0) this.send('down');
     /* 업로드 채널은 최소 간격만 지키며 계속 쏜다 */
@@ -242,12 +265,16 @@ var Net = {
    */
   electHost: function () {
     var m = this.members, best = '';
-    var now = performance.now();
     for (var i = 0; i < m.length; i++) {
       var id = m[i];
       if (!id) continue;
-      /* 잘못 표시했을 수 있으니 10초 뒤에는 다시 후보로 본다 */
-      if (this.deadPeers[id] && now - this.deadPeers[id] < 10000) continue;
+      /* 끊긴 걸 직접 확인한 사람은 후보에서 뺀다.
+         시간이 지났다고 되살리면 안 된다 - 서버는 25초까지 그 사람을 목록에 남겨두므로,
+         타이머로 풀어주면 아직 목록에 있는 죽은 호스트를 다시 뽑아버린다.
+         그러면 붙지 못해 또 죽었다고 표시하고, 그 사이 세계를 두 번 갈아엎어
+         위치가 순간이동하고 계속 렉이 걸린다.
+         푸는 길은 둘뿐이다 - 서버 목록에서 빠지거나(receive), 직통이 실제로 붙거나(markAlive). */
+      if (this.deadPeers[id]) continue;
       if (!best || id < best) best = id;
     }
     if (!best) best = this.id;
@@ -262,6 +289,13 @@ var Net = {
   markDead: function (netId) {
     if (this.deadPeers[netId]) return;
     this.deadPeers[netId] = performance.now();
+    this.electHost();
+  },
+
+  /** 직통이 실제로 붙었다 - 죽었다고 본 게 틀렸으므로 후보로 되돌린다 */
+  markAlive: function (netId) {
+    if (!this.deadPeers[netId]) return;
+    delete this.deadPeers[netId];
     this.electHost();
   },
 
@@ -564,7 +598,7 @@ var LocalTransport = {
       var raw = localStorage.getItem('lt|P|' + p.r + '|' + members[i]);
       if (!raw) continue;
       var d = JSON.parse(raw);
-      if (now - d.t > 8000) { localStorage.removeItem('lt|P|' + p.r + '|' + members[i]); continue; }
+      if (now - d.t > ROOM_TTL_MS) { localStorage.removeItem('lt|P|' + p.r + '|' + members[i]); continue; }
       live.push(members[i]);
       if (members[i] === p.i) continue;
       if (d.t > (p.since || 0)) fresh = true;

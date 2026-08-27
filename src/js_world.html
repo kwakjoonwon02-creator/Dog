@@ -101,6 +101,7 @@ var World = {
   grid: new SpatialGrid(400),
   stamp: 1, tick: 0, tickAcc: 0, time: 0,
   player: null, half: ARENA_HALF, seed: 1, rng: null,
+  onTankGone: null,          // 호스트/서버가 손님 탱크 참조를 지울 수 있게 하는 갈고리
   events: [], shapeSlots: [], shapeGen: null,
 
   init: function (opts) {
@@ -1109,7 +1110,15 @@ function sweepArray(arr, kind) {
           else { arr[i] = arr[arr.length - 1]; arr.pop(); release(e); }
           continue;
         }
-        respawnBot(e);
+        if (e.isBot && e.ai) { respawnBot(e); continue; }
+        /* 봇도, 내 탱크도, 중계된 남의 탱크도 아니다 = 호스트가 굴리는 손님 탱크.
+           부활은 손님이 요청할 때 새로 만드므로 여기서는 치우기만 한다.
+           (예전에는 이것도 봇으로 보고 respawnBot 을 불렀다. 손님 탱크는 ai 가 없어서
+            b.ai.mode 에서 매 프레임 예외가 났고, World.step 이 거기서 끊겨 스냅샷이
+            아예 안 나갔다. 손님 화면은 그대로 얼어붙었다가 다음에 튀었다.) */
+        if (World.onTankGone) World.onTankGone(e);
+        arr[i] = arr[arr.length - 1]; arr.pop();
+        release(e);
         continue;
       }
       if (kind === 1) {                       /* 도형은 같은 슬롯에 재생성 */

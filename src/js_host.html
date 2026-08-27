@@ -26,6 +26,18 @@ var Host = {
     this.active = true;
     this.clients = Object.create(null);
     this.tick = 0; this.acc = 0;
+    /* 죽어서 치워지는 손님 탱크의 참조를 놓지 않으면, 그 자리를 다음 사람이 받아
+       엉뚱한 탱크를 조종하게 된다 */
+    var self = this;
+    World.onTankGone = function (t) {
+      for (var id in self.clients) {
+        var c = self.clients[id];
+        if (c.tank !== t) continue;
+        /* 치워지기 전에 사망을 반드시 알린다. 방송 차례를 기다리면 탱크가 이미 없다. */
+        if (!c.dead) { c.dead = true; self.sendDied(c, t); }
+        c.tank = null;
+      }
+    };
     UIEvents.onHost && UIEvents.onHost(true);
   },
 
@@ -34,6 +46,7 @@ var Host = {
     for (var id in this.clients) this.removeClient(id);
     this.clients = Object.create(null);
     this.active = false;
+    World.onTankGone = null;
     UIEvents.onHost && UIEvents.onHost(false);
   },
 

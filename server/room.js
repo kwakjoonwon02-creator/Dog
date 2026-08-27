@@ -36,6 +36,16 @@ class Room {
 
     this.clients = new Map();     // ws -> client
     this.nextId = 1;
+
+    /* 죽은 플레이어 탱크는 봇이 아니라 치워진다. 참조를 놓지 않으면 다음 사람이
+       그 자리를 받아 엉뚱한 탱크를 조종한다. 사망 통지도 치우기 전에 보낸다. */
+    W.World.onTankGone = (t) => {
+      for (const c of this.clients.values()) {
+        if (c.tank !== t) continue;
+        if (!c.dead) { c.dead = true; this.onDeath(c, t); }
+        c.tank = null;
+      }
+    };
     this.tick = 0;
     this.timer = null;
     this.lastTime = Date.now();

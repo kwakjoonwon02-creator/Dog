@@ -104,6 +104,30 @@ const shots = await G.evaluate(() =>
   World.projs.filter(p => p.isNet).length);
 ok('탄환이 호스트에서 내려옴', shots > 0, shots);
 
+console.log('\n끊겼다 다시 붙기');
+/* 한쪽에서만 끊겼을 때 양쪽이 같이 다시 붙는가 (예전에는 여기서 영구히 꼬였다) */
+await H.evaluate(() => { for (const k in Rtc.links) Rtc.drop(k, true); });
+let back = null;
+for (let i = 0; i < 40; i++) {
+  await a.waitForTimeout(500);
+  back = await Promise.all([H.evaluate(() => Rtc.open), G.evaluate(() => Rtc.open)]);
+  if (back[0] === 1 && back[1] === 1) break;
+}
+ok('한쪽만 끊겨도 양쪽이 다시 붙음', back[0] === 1 && back[1] === 1, back);
+const gens = await Promise.all([
+  H.evaluate(() => Object.values(Rtc.links).map(l => l.gen)),
+  G.evaluate(() => Object.values(Rtc.links).map(l => l.gen))
+]);
+ok('양쪽 협상 세대가 일치', JSON.stringify(gens[0]) === JSON.stringify(gens[1]), gens);
+
+/* 진단 리포트 */
+const rep = await H.evaluate(() => Rtc.report());
+ok('진단 리포트 생성', rep.includes('직통 연결') && rep.includes('--- 해석 ---'));
+ok('진단이 정상으로 판정', rep.includes('정상입니다'), rep.split('--- 해석 ---')[1].trim().slice(0, 60));
+console.log('\n--- 진단 리포트 예시 ---\n' + rep.split('\n').slice(0, 14).join('\n'));
+
+ok('브라우저 오류 없음', errs.length === 0, errs.slice(0, 4));
+
 /* 호스트가 사라지면 즉시 다음 사람이 이어받는가 */
 await G.evaluate(() => { Input.autoFire = false; });   // 점수가 더 오르지 않게
 await G.waitForTimeout(400);
@@ -131,33 +155,6 @@ ok('호스트 이탈 후 즉시 승계 (<3초)', taken.host && tookMs < 3000, { 
 ok('승계해도 점수가 유지됨', taken.score >= 4321, [scoreBefore, taken.score]);
 ok('승계 후 세계가 복구됨', taken.shapes > 0, taken.shapes);
 
-await browser.close();
-console.log(failed ? `\n실패 ${failed}건` : '\n전부 통과');
-process.exit(failed ? 1 : 0);
-
-/* 아래는 호스트 승계 테스트 전에 끝난다 */
-/* 한쪽에서만 끊겼을 때 양쪽이 같이 다시 붙는가 (예전에는 여기서 영구히 꼬였다) */
-await H.evaluate(() => { for (const k in Rtc.links) Rtc.drop(k, true); });
-let back = null;
-for (let i = 0; i < 40; i++) {
-  await a.waitForTimeout(500);
-  back = await Promise.all([H.evaluate(() => Rtc.open), G.evaluate(() => Rtc.open)]);
-  if (back[0] === 1 && back[1] === 1) break;
-}
-ok('한쪽만 끊겨도 양쪽이 다시 붙음', back[0] === 1 && back[1] === 1, back);
-const gens = await Promise.all([
-  H.evaluate(() => Object.values(Rtc.links).map(l => l.gen)),
-  G.evaluate(() => Object.values(Rtc.links).map(l => l.gen))
-]);
-ok('양쪽 협상 세대가 일치', JSON.stringify(gens[0]) === JSON.stringify(gens[1]), gens);
-
-/* 진단 리포트 */
-const rep = await H.evaluate(() => Rtc.report());
-ok('진단 리포트 생성', rep.includes('직통 연결') && rep.includes('--- 해석 ---'));
-ok('진단이 정상으로 판정', rep.includes('정상입니다'), rep.split('--- 해석 ---')[1].trim().slice(0, 60));
-console.log('\n--- 진단 리포트 예시 ---\n' + rep.split('\n').slice(0, 14).join('\n'));
-
-ok('브라우저 오류 없음', errs.length === 0, errs.slice(0, 4));
 await browser.close();
 console.log(failed ? `\n실패 ${failed}건` : '\n전부 통과');
 process.exit(failed ? 1 : 0);

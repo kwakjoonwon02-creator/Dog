@@ -258,6 +258,9 @@ var Snap = {
   reset: function () {
     this.map.forEach(function (e) { release(e); });
     this.map.clear();
+    /* 도착 시각도 지운다. 안 지우면 새 호스트의 첫 스냅샷을 옛 호스트의 시각과
+       빼서 보간 구간이 몇 초짜리로 잡힌다. */
+    this.prevAt = this.nextAt = 0;
     World.tanks.length = World.shapes.length = World.projs.length = 0;
   },
 
