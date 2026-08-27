@@ -115,6 +115,17 @@ var Host = {
           t.maxHealth = 0;
           calcStats(t, true);
         }
+        /* 있던 자리를 이어준다. 호스트가 바뀌었다고 아무 데나 옮기면 순간이동이다.
+           (죽어 있었거나 옛 버전이면 NaN 이 와서 findSpawn 자리를 그대로 쓴다) */
+        if (t && v.byteLength >= o + 8) {
+          var jx = v.getFloat32(o, true), jy = v.getFloat32(o + 4, true);
+          if (jx === jx && jy === jy) {          // NaN 이 아니면
+            var h = World.half;
+            t.x = t.px = clamp(jx, -h, h);
+            t.y = t.py = clamp(jy, -h, h);
+            t.vx = t.vy = 0;
+          }
+        }
         break;
       }
       case C_INPUT: {
@@ -179,7 +190,8 @@ var Host = {
       if (!c.link || !c.link.open) continue;
       var t = c.tank;
       if (t && !c.dead && (!t.alive || t.dying)) { c.dead = true; this.sendDied(c, t); }
-      if (t && t.alive) this.send(c, this.buildSelf(t));
+      /* 죽는 중이면 보내지 않는다. 보내면 손님 쪽 applySelf 가 되살려버린다. */
+      if (t && t.alive && !t.dying) this.send(c, this.buildSelf(t));
       this.send(c, this.buildSnapshot(t));
       if (roster) this.send(c, roster);
     }

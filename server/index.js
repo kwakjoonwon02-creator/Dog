@@ -125,6 +125,17 @@ function handle(c, buf) {
         t.maxHealth = 0;
         W.calcStats(t, true);
       }
+      /* 있던 자리를 이어준다. 안 그러면 다시 붙을 때마다 화면이 순간이동한다.
+         (죽어 있었거나 옛 클라이언트면 NaN 이 와서 findSpawn 자리를 그대로 쓴다) */
+      if (t && buf.length >= o + 8) {
+        const jx = buf.readFloatLE(o), jy = buf.readFloatLE(o + 4);
+        if (jx === jx && jy === jy) {
+          const h = room.ctx.World.half;
+          t.x = t.px = Math.max(-h, Math.min(h, jx));
+          t.y = t.py = Math.max(-h, Math.min(h, jy));
+          t.vx = t.vy = 0;
+        }
+      }
       break;
     }
     case P.C_INPUT: {

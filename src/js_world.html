@@ -1135,6 +1135,10 @@ function sweepArray(arr, kind) {
 }
 
 function respawnBot(b) {
+  /* 새 목숨은 새 엔티티다. 같은 id 를 그대로 쓰면 손님 화면에서는 같은 탱크가
+     죽은 자리에서 부활 자리까지 지도를 가로질러 미끄러진다 (실측 3600 유닛).
+     id 를 바꾸면 손님은 옛 탱크가 사라지고 새 탱크가 생긴 것으로 본다. */
+  b.id = _nextId++;
   b.dying = 0; b.alive = true; b.killer = null; b.opacity = 1;
   b.def = TANK_ROOT;
   b.level = 1; b.scoreVal = 0; b.statsSpent = 0; b.statsAvailable = 0;

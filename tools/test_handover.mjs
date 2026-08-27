@@ -45,6 +45,8 @@ const C = await mk('CCC');
 const state = (p) => p.evaluate(() => ({
   id: Net.id, host: Net.host, isHost: Net.isHost, hostActive: Host.active,
   online: Game.online, open: Rtc.open, minGap: Net.minGap, peers: Net.peerCount,
+  /* Game.online 은 호스트를 기다리는 동안에도 켜져 있다. 진짜로 붙었는지는 이걸로 본다. */
+  attached: Ws.viaRtc && Ws.joined && !Game.awaitHost,
   dead: Object.keys(Net.deadPeers), members: Net.members.slice()
 }));
 
@@ -84,6 +86,18 @@ const instrument = (p) => p.evaluate(() => {
 await Promise.all([instrument(B), instrument(C)]);
 
 console.log('\n호스트가 사라진 뒤');
+/* 승계 뒤에도 있던 자리를 지키는지 본다.
+   죽어 있으면 자리를 잇는 게 아니라 새로 부활하는 게 맞으므로, 살려두고 잰다.
+   (가만히 있는 탱크는 떠다니는 도형에 부딪혀 죽는다 - 원본과 같은 동작) */
+await C.evaluate(() => { if (Game.dead) { Game.dead = false; Ws.sendRespawn(); } });
+await C.waitForTimeout(1500);
+await A.evaluate(() => {
+  for (const id in Host.clients) { const t = Host.clients[id].tank; if (t) t.health = t.maxHealth; }
+});
+await C.waitForTimeout(300);
+ok('승계 직전 손님이 살아 있음', await C.evaluate(() => World.player.alive && !Game.dead));
+const posBefore = await C.evaluate(() => ({ x: Math.round(World.player.x), y: Math.round(World.player.y) }));
+
 const t0 = Date.now();
 await A.close();
 
@@ -91,12 +105,33 @@ const b2 = await waitFor(B, s => s.hostActive, 20, 200);
 ok('다음 사람이 즉시 이어받음 (<3초)', b2.hostActive && Date.now() - t0 < 3000,
   { ms: Date.now() - t0, host: b2.host });
 
-const c2 = await waitFor(C, s => s.online && s.host === b2.id, 40, 300);
-ok('남은 손님이 새 호스트에 붙음', c2.online && c2.host === b2.id, { host: c2.host, want: b2.id });
+const c2 = await waitFor(C, s => s.attached && s.host === b2.id, 60, 300);
+ok('남은 손님이 새 호스트에 붙음', c2.attached && c2.host === b2.id,
+  { host: c2.host, want: b2.id, attached: c2.attached });
 
 /* 손님은 세계를 새로 만들지 않고 새 호스트 것을 그대로 받아야 한다 */
 const cEv = await C.evaluate(() => window.__ev);
 ok('손님은 승계 중에 세계를 새로 만들지 않음', cEv.reseed === 0, cEv);
+
+/* 접속 패킷에 위치를 실어 보내므로 새 호스트가 아무 데나 잡아주면 안 된다.
+   판정 주체인 새 호스트가 어디에 놓았는지를 본다 - 이게 진짜 위치다. */
+for (let i = 0; i < 40; i++) {
+  const has = await B.evaluate((id) => !!(Host.clients[id] && Host.clients[id].tank), c2.id);
+  if (has) break;
+  await B.waitForTimeout(300);
+}
+const placed = await B.evaluate((id) => {
+  const c = Host.clients[id];
+  return c && c.tank ? { x: Math.round(c.tank.x), y: Math.round(c.tank.y) } : null;
+}, c2.id);
+ok('새 호스트가 손님 탱크를 넘겨받음', !!placed, placed);
+const off = placed ? Math.round(Math.hypot(placed.x - posBefore.x, placed.y - posBefore.y)) : -1;
+ok('새 호스트가 있던 자리에 그대로 놓음 (순간이동 없음)', placed && off < 400,
+  { before: posBefore, placed: placed, off: off });
+
+const posAfter = await C.evaluate(() => ({ x: Math.round(World.player.x), y: Math.round(World.player.y) }));
+const moved = Math.round(Math.hypot(posAfter.x - posBefore.x, posAfter.y - posBefore.y));
+ok('손님 화면에서도 그대로', moved < 400, { before: posBefore, after: posAfter, moved });
 
 console.log('\n서버 목록 수명(25초)을 넘겨서 지켜본다');
 /* 예전에는 여기서 10초마다 죽은 호스트를 다시 뽑아 무한히 흔들렸다 */
@@ -141,6 +176,9 @@ await C.waitForTimeout(3000);
 
 ok('손님 사망이 호스트를 멈추지 않음', errs.length === errsBefore, errs.slice(errsBefore, errsBefore + 3));
 ok('손님이 사망을 통지받음', await C.evaluate(() => Game.dead));
+/* 예전에는 사망 화면만 뜨고 탱크는 살아남아 죽은 자리에 계속 남아 조종됐다 */
+ok('죽으면 내 탱크도 화면에서 사라짐',
+  await C.evaluate(() => !World.player.alive && World.tanks.indexOf(World.player) < 0));
 ok('호스트가 죽은 탱크 참조를 놓음',
   await B.evaluate(() => Object.values(Host.clients).every(c => !c.tank && c.dead)));
 ok('세계에 유령 탱크가 남지 않음', await B.evaluate(() => World.tanks.length) === 1);
@@ -152,6 +190,26 @@ await C.evaluate(() => Ws.sendRespawn());
 await C.waitForTimeout(1500);
 ok('부활하면 호스트가 새 탱크를 만들어 줌',
   await B.evaluate(() => Object.values(Host.clients).every(c => !!c.tank && !c.dead)));
+
+console.log('\n봇이 부활할 때 (같은 id 를 다시 쓰면 지도를 가로질러 미끄러진다)');
+const botBefore = await B.evaluate(() => {
+  const t = World.createTank('Probe', true);      // 이 테스트는 봇 없이 시작하므로 하나 만든다
+  t.team = 999;
+  return { id: t.id & 0xFFFF, x: Math.round(t.x), y: Math.round(t.y) };
+});
+await B.evaluate((id) => {
+  const t = World.tanks.find(x => (x.id & 0xFFFF) === id);
+  t.health = 0; killEntity(t);
+}, botBefore.id);
+await B.waitForTimeout(1200);
+const reused = await B.evaluate((id) => {
+  const t = World.tanks.find(x => (x.id & 0xFFFF) === id);
+  return t ? { x: Math.round(t.x), y: Math.round(t.y) } : null;
+}, botBefore.id);
+ok('부활한 봇은 새 엔티티 id 를 받음', reused === null,
+  reused ? { was: botBefore, now: reused, jump: Math.round(Math.hypot(reused.x - botBefore.x, reused.y - botBefore.y)) } : 'ok');
+ok('봇 자체는 살아 있음 (부활은 정상 동작)',
+  await B.evaluate(() => World.tanks.some(x => x.isBot && x.alive)));
 
 ok('브라우저 오류 없음', errs.length === 0, errs.slice(0, 4));
 

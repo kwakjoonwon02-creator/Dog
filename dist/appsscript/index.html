@@ -4,7 +4,7 @@
 <script>
   window.BOOT_SCORES = <?!= bootScores ?>;
   window.EXEC_URL = "<?!= execUrl ?>";
-  window.BUILD_VER = "fc23f29";
+  window.BUILD_VER = "330a47c";
 </script>
 <style>/* diep.io 배치를 그대로 따른 HUD
    좌상단 진화트리 / 우상단 순위표 / 좌하단 스탯 / 하단중앙 점수·레벨 / 우하단 미니맵 */
@@ -2180,6 +2180,9 @@ var NET_COLORS = [
 ];
 
 var INTERP_MS = 60;      // 이만큼 과거를 그린다 (스냅샷 1.5개 분량)
+/* 스냅샷 한 번 사이에 이보다 멀리 갔으면 정상적인 이동이 아니다(부활 등).
+   보간하면 화면을 가로질러 날아가므로 그냥 그 자리에 놓는다. */
+var SNAP_JUMP = 700;
 var SELF_CORRECT = 0.16; // 내 탱크 예측 오차를 흡수하는 시간(초)
 
 var Ws = {
@@ -2260,7 +2263,9 @@ var Ws = {
   sendJoin: function (name) {
     var nb = new TextEncoder().encode(name.slice(0, 16));
     var p = World.player;
-    var buf = new ArrayBuffer(2 + nb.length + 4 + 1 + 1 + 8);
+    /* 마지막 위치도 같이 보낸다. 안 보내면 호스트가 바뀔 때마다 새 호스트가
+       아무 데나 자리를 잡아줘서 화면이 통째로 순간이동한다. */
+    var buf = new ArrayBuffer(2 + nb.length + 4 + 1 + 1 + 8 + 8);
     var v = new DataView(buf), o = 0;
     v.setUint8(o, C_JOIN); o += 1;
     v.setUint8(o, nb.length); o += 1;
@@ -2269,6 +2274,8 @@ var Ws = {
     v.setUint8(o, p ? p.level : 1); o += 1;
     v.setUint8(o, p ? p.def.id : 0); o += 1;
     for (var i = 0; i < 8; i++) { v.setUint8(o, p ? p.stat[i] : 0); o += 1; }
+    v.setFloat32(o, (p && p.alive) ? p.x : NaN, true); o += 4;
+    v.setFloat32(o, (p && p.alive) ? p.y : NaN, true); o += 4;
     this.raw(buf);
     this.joined = true;
   },
@@ -2358,7 +2365,8 @@ var Ws = {
 
     if (t.def.id !== defId && TANK_BY_ID[defId]) { t.def = TANK_BY_ID[defId]; World.buildBarrels(t); changed = true; }
     if (t.level !== lvl || changed) { t.level = lvl; calcStats(t, false); }
-    t.alive = true; t.dying = 0;
+    /* 사망 화면이 떠 있는 동안은 되살리지 않는다. 부활 버튼이 Game.dead 를 먼저 끈다. */
+    if (!Game.dead) { t.alive = true; t.dying = 0; }
 
     /* 예측 오차 교정 */
     var dx = sx - t.x, dy = sy - t.y;
@@ -2443,6 +2451,13 @@ var Snap = {
       e.sx = e.tx; e.sy = e.ty; e.sa = e.ta;
       e.tx = rec.x; e.ty = rec.y; e.ta = rec.angle;
       if (e.sx === undefined) { e.sx = e.tx; e.sy = e.ty; e.sa = e.ta; }
+      /* 갈 수 없는 거리를 뛰었으면 보간하지 않는다. 부활이나 id 겹침으로 목표가
+         확 튀면, 이어 그리는 순간 탱크가 지도를 가로질러 미끄러진다. */
+      var jx = e.tx - e.sx, jy = e.ty - e.sy;
+      if (jx * jx + jy * jy > SNAP_JUMP * SNAP_JUMP) {
+        e.sx = e.tx; e.sy = e.ty; e.sa = e.ta;
+        e.x = e.px = e.tx; e.y = e.py = e.ty; e.angle = e.ta;
+      }
       e.r = rec.r;
       e.sides = rec.sides;
       e.color = NET_COLORS[rec.color] || COLOR.EnemyTank;
@@ -2688,6 +2703,17 @@ var Host = {
           t.maxHealth = 0;
           calcStats(t, true);
         }
+        /* 있던 자리를 이어준다. 호스트가 바뀌었다고 아무 데나 옮기면 순간이동이다.
+           (죽어 있었거나 옛 버전이면 NaN 이 와서 findSpawn 자리를 그대로 쓴다) */
+        if (t && v.byteLength >= o + 8) {
+          var jx = v.getFloat32(o, true), jy = v.getFloat32(o + 4, true);
+          if (jx === jx && jy === jy) {          // NaN 이 아니면
+            var h = World.half;
+            t.x = t.px = clamp(jx, -h, h);
+            t.y = t.py = clamp(jy, -h, h);
+            t.vx = t.vy = 0;
+          }
+        }
         break;
       }
       case C_INPUT: {
@@ -2752,7 +2778,8 @@ var Host = {
       if (!c.link || !c.link.open) continue;
       var t = c.tank;
       if (t && !c.dead && (!t.alive || t.dying)) { c.dead = true; this.sendDied(c, t); }
-      if (t && t.alive) this.send(c, this.buildSelf(t));
+      /* 죽는 중이면 보내지 않는다. 보내면 손님 쪽 applySelf 가 되살려버린다. */
+      if (t && t.alive && !t.dying) this.send(c, this.buildSelf(t));
       this.send(c, this.buildSnapshot(t));
       if (roster) this.send(c, roster);
     }
@@ -4033,6 +4060,10 @@ function sweepArray(arr, kind) {
 }
 
 function respawnBot(b) {
+  /* 새 목숨은 새 엔티티다. 같은 id 를 그대로 쓰면 손님 화면에서는 같은 탱크가
+     죽은 자리에서 부활 자리까지 지도를 가로질러 미끄러진다 (실측 3600 유닛).
+     id 를 바꾸면 손님은 옛 탱크가 사라지고 새 탱크가 생긴 것으로 본다. */
+  b.id = _nextId++;
   b.dying = 0; b.alive = true; b.killer = null; b.opacity = 1;
   b.def = TANK_ROOT;
   b.level = 1; b.scoreVal = 0; b.statsSpent = 0; b.statsAvailable = 0;
@@ -4896,6 +4927,11 @@ function beginOnline(name) {
 function onOnlineDeath(info) {
   if (Game.dead) return;
   Game.dead = true;
+  /* 내 탱크도 실제로 죽여야 한다. 예전에는 사망 화면만 띄우고 탱크는 살아 있어서,
+     죽은 자리에 그대로 남아 계속 조종됐고(예측이 멈추지 않는다) 부활할 때
+     호스트가 잡아준 자리로 화면이 튀었다. */
+  var me = World.player;
+  if (me) { me.alive = false; me.dying = 1; me.health = 0; me.firing = false; }
   var secs = ((performance.now() - Game.startedAt) / 1000) | 0;
   $('deadStats').innerHTML =
     '<div><b>' + (info.score | 0).toLocaleString() + '</b> Score</div>' +

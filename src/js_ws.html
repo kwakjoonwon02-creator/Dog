@@ -23,6 +23,9 @@ var NET_COLORS = [
 ];
 
 var INTERP_MS = 60;      // 이만큼 과거를 그린다 (스냅샷 1.5개 분량)
+/* 스냅샷 한 번 사이에 이보다 멀리 갔으면 정상적인 이동이 아니다(부활 등).
+   보간하면 화면을 가로질러 날아가므로 그냥 그 자리에 놓는다. */
+var SNAP_JUMP = 700;
 var SELF_CORRECT = 0.16; // 내 탱크 예측 오차를 흡수하는 시간(초)
 
 var Ws = {
@@ -103,7 +106,9 @@ var Ws = {
   sendJoin: function (name) {
     var nb = new TextEncoder().encode(name.slice(0, 16));
     var p = World.player;
-    var buf = new ArrayBuffer(2 + nb.length + 4 + 1 + 1 + 8);
+    /* 마지막 위치도 같이 보낸다. 안 보내면 호스트가 바뀔 때마다 새 호스트가
+       아무 데나 자리를 잡아줘서 화면이 통째로 순간이동한다. */
+    var buf = new ArrayBuffer(2 + nb.length + 4 + 1 + 1 + 8 + 8);
     var v = new DataView(buf), o = 0;
     v.setUint8(o, C_JOIN); o += 1;
     v.setUint8(o, nb.length); o += 1;
@@ -112,6 +117,8 @@ var Ws = {
     v.setUint8(o, p ? p.level : 1); o += 1;
     v.setUint8(o, p ? p.def.id : 0); o += 1;
     for (var i = 0; i < 8; i++) { v.setUint8(o, p ? p.stat[i] : 0); o += 1; }
+    v.setFloat32(o, (p && p.alive) ? p.x : NaN, true); o += 4;
+    v.setFloat32(o, (p && p.alive) ? p.y : NaN, true); o += 4;
     this.raw(buf);
     this.joined = true;
   },
@@ -201,7 +208,8 @@ var Ws = {
 
     if (t.def.id !== defId && TANK_BY_ID[defId]) { t.def = TANK_BY_ID[defId]; World.buildBarrels(t); changed = true; }
     if (t.level !== lvl || changed) { t.level = lvl; calcStats(t, false); }
-    t.alive = true; t.dying = 0;
+    /* 사망 화면이 떠 있는 동안은 되살리지 않는다. 부활 버튼이 Game.dead 를 먼저 끈다. */
+    if (!Game.dead) { t.alive = true; t.dying = 0; }
 
     /* 예측 오차 교정 */
     var dx = sx - t.x, dy = sy - t.y;
@@ -286,6 +294,13 @@ var Snap = {
       e.sx = e.tx; e.sy = e.ty; e.sa = e.ta;
       e.tx = rec.x; e.ty = rec.y; e.ta = rec.angle;
       if (e.sx === undefined) { e.sx = e.tx; e.sy = e.ty; e.sa = e.ta; }
+      /* 갈 수 없는 거리를 뛰었으면 보간하지 않는다. 부활이나 id 겹침으로 목표가
+         확 튀면, 이어 그리는 순간 탱크가 지도를 가로질러 미끄러진다. */
+      var jx = e.tx - e.sx, jy = e.ty - e.sy;
+      if (jx * jx + jy * jy > SNAP_JUMP * SNAP_JUMP) {
+        e.sx = e.tx; e.sy = e.ty; e.sa = e.ta;
+        e.x = e.px = e.tx; e.y = e.py = e.ty; e.angle = e.ta;
+      }
       e.r = rec.r;
       e.sides = rec.sides;
       e.color = NET_COLORS[rec.color] || COLOR.EnemyTank;

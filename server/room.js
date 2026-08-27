@@ -164,7 +164,8 @@ class Room {
     for (const c of this.clients.values()) {
       if (c.ws.readyState !== 1) continue;
       const t = c.tank;
-      if (t && t.alive) send(c.ws, this.buildSelf(c, t));
+      /* 죽는 중이면 보내지 않는다. 보내면 손님 쪽 applySelf 가 되살려버린다. */
+      if (t && t.alive && !t.dying) send(c.ws, this.buildSelf(c, t));
       send(c.ws, this.buildSnapshot(c, t));
       if (roster) send(c.ws, roster);
     }
