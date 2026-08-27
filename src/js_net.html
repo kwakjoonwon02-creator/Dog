@@ -1,0 +1,614 @@
+<script>
+'use strict';
+/* =========================================================================
+   공용 방 - Apps Script 만으로 낼 수 있는 최대 실시간성
+
+   Apps Script 제약(조사 결과)
+     · WebSocket 서버 불가. ContentService 는 응답을 버퍼링하므로 SSE 도 불가.
+     · google.script.run 은 호출당 400~1500ms. fetch 로 /exec 를 직접 치면
+       더 빠른 경우가 많아 접속할 때 둘 다 재보고 빠른 쪽을 쓴다.
+     · 요청을 붙잡아 두는 것(롱폴링)은 된다. 이게 유일한 서버 푸시 수단이다.
+     · 동시 실행 사용자당 30 / 스크립트당 1000, google.script.run 은 페이지당 10.
+
+   그래서 이렇게 한다
+     1) 채널 2개를 역할로 나눈다.
+        · 업로드 채널 : hold=0. 돌아오는 즉시 다시 쏜다.  -> 남이 나를 보는 지연 = RTT/2
+        · 수신 채널   : 롱폴링. 서버에 항상 대기시켜 둔다. -> 새 소식이 나오는 즉시 도착
+     2) 받은 상태를 그대로 그리지 않고 "지금 시각"까지 원본 물리로 앞당겨 예측한다.
+        서버가 각 상태의 기록 시각을 함께 주므로 시계 동기화 없이 나이를 알 수 있다.
+     3) 상대 탱크는 이동 입력까지 받아서 로컬에서 똑같이 시뮬레이션한다.
+        가속/마찰이 그대로 재현되므로 방향만 안 바꾸면 오차가 거의 안 생긴다.
+     4) 내 탱크와 내 탄환은 100% 로컬 - 내 조작 지연은 0.
+   ========================================================================= */
+
+var NET_F_FIRING = 1, NET_F_REPEL = 2, NET_F_DEAD = 4, NET_F_SPIN = 8;
+
+/* 공용 방 하나만 쓴다 (Code.gs 의 PUBLIC_ROOM 과 같아야 한다) */
+var PUBLIC_ROOM = 'public';
+
+var HOLD_MS = 2500;        // 수신 채널을 서버에 붙잡아 둘 시간
+var CORRECT_TIME = 0.18;   // 느린 경로(Apps Script)에서 예측 오차를 흡수하는 시간(초)
+var FRESH_MS = 40;         // 이보다 신선하면 예측하지 않고 받은 값을 그대로 쓴다
+var FRESH_CORRECT = 0.05;  // 직통일 때의 짧은 보정 시간
+var SNAP_DIST = 900;       // 이보다 멀면 보정 대신 순간이동
+
+/* 서버가 참가자 상태를 들고 있는 시간. src/Code.gs 의 ROOM_TTL 과 반드시 같아야 한다.
+   (이 값이 어긋나면 로컬 테스트가 실제 배포와 다른 타이밍으로 돌아 버그를 놓친다) */
+var ROOM_TTL_MS = 25000;
+
+var Net = {
+  active: false,
+  room: '', id: '', name: '',
+  transport: null, transportName: '',
+  inFlight: { up: 0, down: 0 },
+  minGap: 40, lastSend: 0,
+  rtt: 0, rttN: 0, lastOk: 0, errors: 0, backoff: 0,
+  seed: 1, host: '', isHost: false, peerCount: 1,
+  sinceServer: 0, serverNow: 0,
+  members: [], serverMe: '', lastOkAt: 0, peerVer: Object.create(null),
+  deadPeers: Object.create(null),   // 끊긴 걸 직접 확인한 상대 (서버보다 먼저 안다)
+  seq: 0, outEvents: [], peers: Object.create(null), lastSeq: Object.create(null),
+  lastSig: Object.create(null),
+  wantBots: 0, onError: null, joinCb: null,
+
+  /* ------------------------------------------------------------- 시작 */
+  join: function (room, name, opts, cb) {
+    var self = this;
+    this.room = room; this.name = name;
+    this.id = (name.replace(/[^A-Za-z0-9가-힣]/g, '').slice(0, 8) || 'p') + '_' +
+              Math.floor(Math.random() * 46656).toString(36);
+    this.active = true;
+    this.inFlight.up = this.inFlight.down = 0;
+    this.errors = 0; this.backoff = 0; this.rtt = 0; this.rttN = 0;
+    this.seq = 0; this.outEvents.length = 0;
+    this.sinceServer = 0;
+    this.peers = Object.create(null);
+    this.lastSeq = Object.create(null);
+    this.wantBots = (opts && opts.bots) || 0;
+    this.joinCb = cb;
+    Rtc.reset();
+
+    var pref = opts && opts.transport;
+    if (pref) {
+      this.setTransport(pickTransport(pref));
+      this.pump();
+    } else {
+      /* 자동: 두 방식을 실제로 재보고 빠른 쪽을 쓴다 */
+      this.setTransport(pickTransport(null));
+      this.pump();
+      benchmarkTransports(function (best, report) {
+        if (self.active && best && best !== self.transport) {
+          self.setTransport(best);
+          UIEvents.onTransport && UIEvents.onTransport(report);
+        } else if (self.active) {
+          UIEvents.onTransport && UIEvents.onTransport(report);
+        }
+      });
+    }
+  },
+
+  setTransport: function (t) {
+    this.transport = t;
+    this.transportName = t.name;
+  },
+
+  leave: function () {
+    this.active = false;
+    this.inFlight.up = this.inFlight.down = 0;
+    for (var k in this.peers) this.dropPeer(k);
+    this.peers = Object.create(null);
+    Rtc.reset();
+  },
+
+  /* --------------------------------------------------------- 채널 관리 */
+  /**
+   * 필요한 직통이 전부 붙었나.
+   *
+   * 판정은 호스트가 전부 하므로 연결은 별 모양이다 - 손님은 호스트 하나만 붙으면 된다.
+   * 예전에는 그물 모양으로 보고 손님도 (인원-1)개를 요구했다. 3명만 돼도 절대 만족하지
+   * 못해 손님이 40ms 마다 Apps Script 를 계속 두드렸다. 직통 핑이 2ms 여도 이 폴링이
+   * 항상 두 개씩 떠 있어 상시 렉으로 느껴진다.
+   * 죽은 걸로 표시한 사람은 세지 않는다 - 서버는 25초까지 목록에 남겨두기 때문이다.
+   */
+  allDirect: function () {
+    if (this.peerCount <= 1) return false;
+    if (!this.isHost) return Rtc.isLive(this.host);
+    for (var i = 0; i < this.members.length; i++) {
+      var m = this.members[i];
+      if (!m || m === this.id || this.deadPeers[m]) continue;
+      if (!Rtc.isLive(m)) return false;
+    }
+    return true;
+  },
+
+  pump: function () {
+    if (!this.active || !this.transport) return;
+    var now = performance.now();
+    if (now < this.backoff) return;
+    /* 모든 상대와 직통이 붙었으면 Apps Script 는 발견/시그널용으로만 천천히 쓴다 */
+    this.minGap = this.allDirect() ? 1200 : 40;
+    /* 수신 채널은 항상 서버에 하나 걸어둔다 */
+    if (this.inFlight.down === 0) this.send('down');
+    /* 업로드 채널은 최소 간격만 지키며 계속 쏜다 */
+    if (this.inFlight.up === 0 && now - this.lastSend >= this.minGap) {
+      this.lastSend = now;
+      this.send('up');
+    }
+  },
+
+  send: function (role) {
+    var self = this;
+    this.inFlight[role]++;
+    var t0 = performance.now();
+    var done = function (res) {
+      self.inFlight[role]--;
+      if (!self.active) return;
+      var dt = performance.now() - t0;
+      if (role === 'up') {                       // 붙잡히지 않은 요청만 RTT 로 센다
+        self.rtt = self.rttN ? self.rtt * 0.75 + dt * 0.25 : dt;
+        self.rttN++;
+      }
+      if (res && !res.error) {
+        self.errors = 0;
+        self.lastOk = performance.now();
+        self.receive(res, dt);
+      } else {
+        self.errors++;
+        if (res && res.error && self.onError) self.onError(res.error);
+        self.backoff = performance.now() + Math.min(4000, 400 * self.errors);
+      }
+      self.pump();
+    };
+    this.transport.sync(this.payload(role), done, function (err) {
+      self.inFlight[role]--;
+      self.errors++;
+      if (self.onError) self.onError(String(err));
+      self.backoff = performance.now() + Math.min(4000, 400 * self.errors);
+      self.pump();
+    });
+  },
+
+  /* ------------------------------------------------------------ 송신 */
+  payload: function (role) {
+    var p = World.player;
+    var out = {
+      r: this.room, i: this.id,
+      s: p ? encodeTank(p, this.name) : null,
+      e: this.outEvents.slice(-14),
+      h: role === 'down' ? HOLD_MS : 0,
+      since: this.sinceServer,
+      v: window.BUILD_VER || '?',       // 버전이 다르면 규칙이 달라 못 만난다
+      g: Rtc.outbox()                   // WebRTC 연결 협상 (붙을 때까지 매번 통째로)
+    };
+    if (this.isHost && this.wantBots) {
+      var bots = [], ts = World.tanks;
+      for (var i = 0; i < ts.length; i++) {
+        if (ts[i].isBot && ts[i].alive) {
+          var enc = encodeTank(ts[i], ts[i].name);
+          if (enc) bots.push(enc);
+        }
+      }
+      out.b = bots;
+    }
+    return out;
+  },
+
+  event: function (code) {
+    this.outEvents.push([++this.seq, code]);
+    if (this.outEvents.length > 30) this.outEvents.shift();
+  },
+  sendShapeKill: function (idx, gen) { if (this.active) this.event('s' + idx + ':' + gen); },
+  sendDeath: function (killerNetId) { if (this.active) this.event('d' + (killerNetId || '')); },
+
+  /* ------------------------------------------------------------ 수신 */
+  receive: function (res, roundTrip) {
+    if (res.seed && res.seed !== this.seed) {
+      this.seed = res.seed;
+      if (this.joinCb) { var cb = this.joinCb; this.joinCb = null; cb(res.seed); }
+    }
+    this.serverNow = res.t || 0;
+    this.members = res.mem || [];
+    this.serverMe = res.me || '';
+    this.lastOkAt = performance.now();
+    /* 목록에서 사라진 상대는 죽음 표시를 지운다 */
+    for (var dk in this.deadPeers) {
+      if (this.members.indexOf(dk) < 0) delete this.deadPeers[dk];
+    }
+    var wasHost = this.isHost;
+    this.electHost();
+    if (this.isHost && !wasHost) UIEvents.onBecameHost && UIEvents.onBecameHost();
+    this.peerCount = res.n || 1;
+
+    /* 내 쪽 편도 지연 - 붙잡힌 시간은 빼고 센다 */
+    var downLeg = Math.max(0, (this.rttN ? this.rtt : roundTrip)) / 2;
+
+    var seen = Object.create(null);
+    var list = res.p || [];
+    for (var i = 0; i < list.length; i++) {
+      var row = list[i];
+      seen[row.i] = 1;
+      if (row.t > this.sinceServer) this.sinceServer = row.t;
+      /* 이 상태가 몇 ms 전 것인가 - 서버 시계끼리 빼므로 시계 동기화가 필요 없다 */
+      var age = Math.max(0, (this.serverNow - row.t)) + downLeg;
+      if (row.v && this.peerVer[row.i] !== row.v) {
+        this.peerVer[row.i] = row.v;
+        if (row.v !== window.BUILD_VER) UIEvents.onVersionMismatch && UIEvents.onVersionMismatch(row.v);
+      }
+      Rtc.ensure(row.i);
+      this.takeSignals(row.i, row.g);
+      /* 내가 호스트고 이 사람이 직통으로 붙어 있으면, 그 사람 탱크는 내가 이미 갖고 있다.
+         Apps Script 쪽으로 또 만들면 같은 사람이 둘로 보인다. */
+      if (Host.active && Host.clients[row.i]) { this.dropPeer(row.i); continue; }
+      /* 직통(WebRTC)이 살아 있으면 그쪽이 훨씬 빠르므로 이 값은 버린다 */
+      if (row.s && !Rtc.isLive(row.i)) this.applyPeer(row.i, row.s, age, false);
+      if (!Rtc.isLive(row.i)) this.applyEvents(row.i, row.e);
+      if (row.b) {
+        for (var j = 0; j < row.b.length; j++) {
+          var bid = '~' + row.i + ':' + j;
+          seen[bid] = 1;
+          if (!Rtc.isLive(row.i)) this.applyPeer(bid, row.b[j], age, true);
+        }
+      }
+    }
+    for (var k in this.peers) if (!seen[k]) this.dropPeer(k);
+  },
+
+  /** 상대가 보낸 WebRTC 협상 묶음을 넘긴다. 같은 것을 여러 번 받아도 안전하다. */
+  takeSignals: function (from, list) {
+    if (!list || !list.length) return;
+    for (var i = 0; i < list.length; i++) Rtc.onBundle(from, list[i]);
+  },
+
+  /**
+   * 호스트는 방 참가자 중 id 가 가장 작은 사람. 단, 끊긴 걸 내가 직접 확인한 사람은 뺀다.
+   * 데이터 채널이 끊기는 순간 알 수 있으므로 서버가 알아채기 전에 승계된다.
+   */
+  electHost: function () {
+    var m = this.members, best = '';
+    for (var i = 0; i < m.length; i++) {
+      var id = m[i];
+      if (!id) continue;
+      /* 끊긴 걸 직접 확인한 사람은 후보에서 뺀다.
+         시간이 지났다고 되살리면 안 된다 - 서버는 25초까지 그 사람을 목록에 남겨두므로,
+         타이머로 풀어주면 아직 목록에 있는 죽은 호스트를 다시 뽑아버린다.
+         그러면 붙지 못해 또 죽었다고 표시하고, 그 사이 세계를 두 번 갈아엎어
+         위치가 순간이동하고 계속 렉이 걸린다.
+         푸는 길은 둘뿐이다 - 서버 목록에서 빠지거나(receive), 직통이 실제로 붙거나(markAlive). */
+      if (this.deadPeers[id]) continue;
+      if (!best || id < best) best = id;
+    }
+    if (!best) best = this.id;
+    var changed = (best !== this.host);
+    this.host = best;
+    this.isHost = (best === this.id);
+    if (changed) UIEvents.onHostChanged && UIEvents.onHostChanged(best);
+    return best;
+  },
+
+  /** 끊긴 걸 직접 확인했다 - 서버를 기다리지 않고 바로 승계한다 */
+  markDead: function (netId) {
+    if (this.deadPeers[netId]) return;
+    this.deadPeers[netId] = performance.now();
+    this.electHost();
+  },
+
+  /** 직통이 실제로 붙었다 - 죽었다고 본 게 틀렸으므로 후보로 되돌린다 */
+  markAlive: function (netId) {
+    if (!this.deadPeers[netId]) return;
+    delete this.deadPeers[netId];
+    this.electHost();
+  },
+
+  applyPeer: function (netId, s, ageMs, isBot) {
+    if (Game.online) return;                            // 손님: 스냅샷만 쓴다
+    if (Host.active && Host.clients[netId]) return;     // 호스트: 이미 내가 굴리는 사람이다
+    var e = this.peers[netId];
+    if (!e) {
+      /* 죽은 상태로 계속 들어오는 사람을 되살리지 않는다 (부활하면 플래그가 풀린다) */
+      if (s[11] & NET_F_DEAD) return;
+      e = World.createTank(s[12] || '?', false);
+      e.isRemote = true;
+      e.netId = netId;
+      e.team = 1000 + (hashStr(netId) % 1000);
+      e.color = COLOR.EnemyTank;
+      e.isBot = false;
+      e.ai = null;
+      e.x = s[3]; e.y = s[4]; e.px = e.x; e.py = e.y;
+      this.peers[netId] = e;
+    }
+    decodeTank(e, s, ageMs);
+    if (e.netFlags & NET_F_DEAD) { if (!e.dying) { e.health = 0; e.killer = null; killEntity(e); } }
+  },
+
+  dropPeer: function (netId) {
+    var e = this.peers[netId];
+    if (e) {
+      destroyDrones(e);
+      var k = World.tanks.indexOf(e);
+      if (k >= 0) { World.tanks[k] = World.tanks[World.tanks.length - 1]; World.tanks.pop(); }
+      release(e);
+    }
+    delete this.peers[netId];
+    delete this.lastSeq[netId];
+  },
+
+  applyEvents: function (netId, evs) {
+    if (!evs || !evs.length) return;
+    var last = this.lastSeq[netId] || 0, maxSeq = last;
+    for (var i = 0; i < evs.length; i++) {
+      var seq = evs[i][0], code = evs[i][1];
+      if (seq <= last) continue;
+      if (seq > maxSeq) maxSeq = seq;
+      var c = code.charAt(0), arg = code.slice(1);
+      if (c === 's') {
+        var sp = arg.split(':');
+        World.killShapeSlot(+sp[0], sp.length > 1 ? +sp[1] : undefined);
+      } else if (c === 'd') {
+        var victim = this.peers[netId];
+        if (arg === this.id && World.player && World.player.alive && victim) {
+          addScore(World.player, victim.scoreVal);
+          World.player.kills++;
+          World.events.push({ k: 'kill', v: victim.name });
+        }
+        if (victim && !victim.dying) { victim.health = 0; victim.killer = null; killEntity(victim); }
+      }
+    }
+    this.lastSeq[netId] = maxSeq;
+  },
+
+  /** 매 프레임 - 예측 오차를 부드럽게 흡수한다 */
+  update: function (dt) {
+    if (!this.active) return;
+    for (var k in this.peers) {
+      var e = this.peers[k];
+      if (!e.alive || e.dying) continue;
+      if (e.corrT > 0) {
+        var f = Math.min(1, dt / e.corrT);
+        e.x += e.corrX * f; e.y += e.corrY * f;
+        e.corrX -= e.corrX * f; e.corrY -= e.corrY * f;
+        e.corrT -= dt;
+      }
+      e.aimX = e.x + Math.cos(e.netAngle) * 600;
+      e.aimY = e.y + Math.sin(e.netAngle) * 600;
+    }
+    this.pump();
+  }
+};
+
+/* ------------------------------------------------------- 예측(dead reckoning)
+   원본 물리 그대로 앞으로 감는다.
+     Object.ts   v *= 0.9,  pos += v
+     TankBody.ts v += 이동입력 * movementSpeed                                */
+var _fw = { x: 0, y: 0, vx: 0, vy: 0 };
+function fastForward(x, y, vx, vy, mvx, mvy, speed, ticks, out) {
+  var guard = 0;
+  while (ticks > 0.0001 && guard++ < 60) {
+    var s = ticks > 1 ? 1 : ticks;
+    vx += mvx * speed * s;
+    vy += mvy * speed * s;
+    x += vx * s;
+    y += vy * s;
+    var f = Math.pow(FRICTION, s);
+    vx *= f; vy *= f;
+    ticks -= s;
+  }
+  out.x = x; out.y = y; out.vx = vx; out.vy = vy;
+  return out;
+}
+
+/* ------------------------------------------------------- 직렬화 */
+
+function packStats(stat) {
+  var v = 0;
+  for (var i = 0; i < STAT_COUNT; i++) v |= (stat[i] & 7) << (i * 3);
+  return v;
+}
+function unpackStats(v, stat) {
+  var changed = false;
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var s = (v >> (i * 3)) & 7;
+    if (stat[i] !== s) { stat[i] = s; changed = true; }
+  }
+  return changed;
+}
+
+function encodeTank(t, name) {
+  if (!t || !t.def || !t.stat) return null;
+  var flags = 0;
+  if (t.firing) flags |= NET_F_FIRING;
+  if (t.repel) flags |= NET_F_REPEL;
+  if (!t.alive || t.dying) flags |= NET_F_DEAD;
+  if (t.autoSpin) flags |= NET_F_SPIN;
+  /* 이동 입력을 -100..100 으로 양자화해 한 정수에 담는다 */
+  var mx = Math.round(clamp(t.mvx, -1, 1) * 100) + 100;
+  var my = Math.round(clamp(t.mvy, -1, 1) * 100) + 100;
+  return [
+    t.def.id, t.level, t.scoreVal | 0,
+    Math.round(t.x), Math.round(t.y),
+    Math.round(t.angle * 1000),
+    Math.round(t.vx * 100), Math.round(t.vy * 100),
+    Math.round(t.health), Math.round(t.maxHealth),
+    packStats(t.stat), flags, name,
+    mx * 256 + my
+  ];
+}
+
+function decodeTank(e, s, ageMs) {
+  if (!e || !e.def || !e.stat || !s) return;
+  var defId = s[0];
+  if (e.def.id !== defId && TANK_BY_ID[defId]) {
+    destroyDrones(e);
+    e.def = TANK_BY_ID[defId];
+    World.buildBarrels(e);
+  }
+  var statChanged = unpackStats(s[10], e.stat);
+  if (e.level !== s[1] || statChanged) { e.level = s[1]; calcStats(e, false); }
+  e.scoreVal = s[2];
+  e.netAngle = s[5] / 1000;
+  e.angle = e.netAngle;
+  e.health = s[8]; e.maxHealth = s[9] || 1;
+  e.netFlags = s[11];
+  e.name = s[12] || e.name;
+  e.firing = !!(s[11] & NET_F_FIRING);
+  e.repel = !!(s[11] & NET_F_REPEL);
+  e.autoSpin = !!(s[11] & NET_F_SPIN);
+
+  var mv = s[13] || (100 * 256 + 100);
+  e.mvx = ((mv >> 8) - 100) / 100;
+  e.mvy = ((mv & 255) - 100) / 100;
+
+  var tx, ty, correct;
+  if (ageMs <= FRESH_MS) {
+    /* WebRTC 직통 - 방금 만들어진 값이다. 예측하면 오히려 틀어지므로 그대로 쓴다. */
+    tx = s[3]; ty = s[4];
+    e.vx = s[6] / 100; e.vy = s[7] / 100;
+    correct = FRESH_CORRECT;
+  } else {
+    /* Apps Script 경유 - 수백 ms 전 값이라 원본 물리로 "지금"까지 앞당긴다 */
+    var ticks = (ageMs / 1000) * TPS;
+    fastForward(s[3], s[4], s[6] / 100, s[7] / 100, e.mvx, e.mvy, e.movementSpeed, ticks, _fw);
+    tx = _fw.x; ty = _fw.y;
+    e.vx = _fw.vx; e.vy = _fw.vy;
+    correct = CORRECT_TIME;
+  }
+
+  var dx = tx - e.x, dy = ty - e.y;
+  if (dx * dx + dy * dy > SNAP_DIST * SNAP_DIST) {
+    e.x = tx; e.y = ty; e.px = e.x; e.py = e.y;
+    e.corrX = e.corrY = 0; e.corrT = 0;
+  } else {
+    e.corrX = dx; e.corrY = dy; e.corrT = correct;
+  }
+}
+
+/* ------------------------------------------------------- 전송 방식 */
+
+function pickTransport(pref) {
+  if (pref === 'local') return LocalTransport;
+  if (pref === 'fetch' && window.EXEC_URL) return FetchTransport;
+  if (pref === 'gas' && hasGas()) return GasTransport;
+  if (hasGas()) return GasTransport;
+  if (window.EXEC_URL) return FetchTransport;
+  return LocalTransport;
+}
+function hasGas() {
+  return typeof google !== 'undefined' && google.script && google.script.run;
+}
+
+/** 두 방식을 실제로 재보고 빠른 쪽을 고른다 (붙잡지 않는 요청으로만 잰다) */
+function benchmarkTransports(cb) {
+  var cands = [];
+  if (hasGas()) cands.push(GasTransport);
+  if (window.EXEC_URL) cands.push(FetchTransport);
+  if (cands.length < 2) { cb(null, null); return; }
+
+  var results = [], done = 0;
+  cands.forEach(function (tr) {
+    var times = [], n = 0;
+    var probe = function () {
+      var t0 = performance.now();
+      tr.sync({ r: Net.room, i: Net.id, s: null, e: [], h: 0, since: Net.sinceServer },
+        function () {
+          times.push(performance.now() - t0);
+          if (++n < 2) probe();
+          else finish();
+        },
+        function () { times.push(9999); finish(); });
+    };
+    var finish = function () {
+      times.sort(function (a, b) { return a - b; });
+      results.push({ tr: tr, ms: times[0] || 9999 });
+      if (++done === cands.length) {
+        results.sort(function (a, b) { return a.ms - b.ms; });
+        cb(results[0].tr, results.map(function (r) {
+          return r.tr.name + ' ' + Math.round(r.ms) + 'ms';
+        }).join(' · '));
+      }
+    };
+    probe();
+  });
+}
+
+/** Apps Script 표준 경로 */
+var GasTransport = {
+  name: 'google.script.run',
+  sync: function (arg, ok, fail) {
+    google.script.run.withSuccessHandler(ok).withFailureHandler(fail).sync(arg);
+  },
+  call: function (fn, arg, ok, fail) {
+    google.script.run.withSuccessHandler(ok).withFailureHandler(fail || function () {})[fn](arg);
+  }
+};
+
+/**
+ * /exec 로 직접 POST. 사전 요청(preflight)이 생기지 않도록 text/plain 을 쓴다.
+ * (application/json 이면 브라우저가 OPTIONS 를 보내는데 Apps Script 가 처리하지 못한다)
+ */
+var FetchTransport = {
+  name: 'fetch',
+  post: function (fn, arg, ok, fail) {
+    fetch(window.EXEC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ fn: fn, arg: arg }),
+      redirect: 'follow'
+    }).then(function (r) { return r.json(); })
+      .then(ok)
+      .catch(fail || function () {});
+  },
+  sync: function (arg, ok, fail) { this.post('sync', arg, ok, fail); },
+  call: function (fn, arg, ok, fail) { this.post(fn, arg, ok, fail); }
+};
+
+/**
+ * 같은 브라우저 안에서 서버를 흉내낸다.
+ * Apps Script 없이 테스트할 때와, 한 기기에서 탭 두 개로 겨룰 때 쓴다.
+ * 롱폴링도 흉내내어 새 소식이 생길 때까지 기다린다.
+ */
+var LocalTransport = {
+  name: 'local',
+  latency: 0,
+  sync: function (arg, ok) {
+    var self = this;
+    var start = Date.now();
+    var attempt = function () {
+      var res;
+      try { res = self.server(arg); } catch (e) { ok({ error: String(e) }); return; }
+      if (res.fresh || !arg.h || Date.now() - start >= arg.h) { ok(res); return; }
+      setTimeout(attempt, 30);
+    };
+    setTimeout(attempt, Math.max(8, this.latency));
+  },
+  call: function (fn, arg, ok) {
+    setTimeout(function () {
+      ok(fn === 'getScores' ? [] : (fn === 'getRoomInfo' ? { n: 0, max: 12 } : null));
+    }, 1);
+  },
+  server: function (p) {
+    var now = Date.now();
+    var mkey = 'lt|M|' + p.r, skey = 'lt|S|' + p.r;
+    localStorage.setItem('lt|P|' + p.r + '|' + p.i,
+      JSON.stringify({ t: now, s: p.s, e: p.e, b: p.b, g: p.g, v: p.v }));
+    var members = (localStorage.getItem(mkey) || '').split(',').filter(Boolean);
+    if (members.indexOf(p.i) < 0) { members.push(p.i); localStorage.setItem(mkey, members.join(',')); }
+    var seed = localStorage.getItem(skey);
+    if (!seed) { seed = String((Math.random() * 0x7FFFFFFF) | 0); localStorage.setItem(skey, seed); }
+    var players = [], live = [], fresh = false;
+    for (var i = 0; i < members.length; i++) {
+      var raw = localStorage.getItem('lt|P|' + p.r + '|' + members[i]);
+      if (!raw) continue;
+      var d = JSON.parse(raw);
+      if (now - d.t > ROOM_TTL_MS) { localStorage.removeItem('lt|P|' + p.r + '|' + members[i]); continue; }
+      live.push(members[i]);
+      if (members[i] === p.i) continue;
+      if (d.t > (p.since || 0)) fresh = true;
+      players.push({ i: members[i], t: d.t, s: d.s, e: d.e, b: d.b, g: d.g, v: d.v });
+    }
+    if (live.length <= 1) fresh = true;
+    live.sort();
+    localStorage.setItem(mkey, live.join(','));
+    return { t: now, seed: Number(seed), p: players, host: live[0] || p.i, n: live.length,
+             fresh: fresh, mem: live, me: p.i };
+  }
+};
+</script>

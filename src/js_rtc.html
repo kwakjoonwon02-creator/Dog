@@ -1,0 +1,653 @@
+<script>
+'use strict';
+/* =========================================================================
+   WebRTC - 브라우저끼리 직접 연결
+
+   왜 이 방화벽에서 되나
+     · 연결 협상(시그널링)은 Apps Script 를 거친다   -> 허용된 경로
+     · 주소 탐색은 stun.l.google.com                 -> 구글 도메인이라 허용
+     · 실제 게임 데이터는 상대 브라우저로 직접 간다
+       - 같은 망(같은 학교/공유기) 이면 방화벽을 아예 안 거친다. 1~10ms.
+       - 다른 망이면 UDP 아웃바운드가 열려 있어야 한다. 막히면 폴백.
+
+   연결에 실패하면 그 상대만 기존 Apps Script 경로로 계속 주고받는다.
+   ========================================================================= */
+
+/* 주소 탐색(STUN). 여러 개 두면 하나가 막혀도 된다. */
+var RTC_STUN = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun2.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478'
+];
+
+/**
+ * 중계(TURN). 서로 다른 망에 있고 공유기가 까다로우면 직통 경로가 아예 없어서
+ * 중계 서버를 거쳐야만 연결된다. STUN 만으로는 안 된다.
+ * 기본값은 무료 공개 중계라 언제든 막힐 수 있으니, 확실히 하려면 설정에서
+ * 직접 띄운 coturn 주소를 넣는 게 좋다.
+ */
+var RTC_FREE_TURN = [
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+];
+
+function iceServers() {
+  var list = [];
+  for (var i = 0; i < RTC_STUN.length; i++) list.push({ urls: RTC_STUN[i] });
+  var S = (typeof Settings !== 'undefined') ? Settings : {};
+  if (S.turnUrl) {
+    var one = { urls: S.turnUrl };
+    if (S.turnUser) { one.username = S.turnUser; one.credential = S.turnPass || ''; }
+    list.push(one);
+  } else if (S.useTurn !== false) {
+    for (i = 0; i < RTC_FREE_TURN.length; i++) list.push(RTC_FREE_TURN[i]);
+  }
+  return list;
+}
+
+var RTC_SEND_HZ = 33;      // 직통은 대역폭이 싸므로 자주 보낸다 (지연/오차 감소)
+var RTC_STALE_MS = 700;    // 이 시간 넘게 소식 없으면 낡은 값으로 본다
+var HOST_GONE_MS = 1500;   // 호스트가 이만큼 조용하면 사라진 것으로 본다 (25Hz 로 보내오므로)
+var GUEST_GONE_MS = 4000;  // 손님이 이만큼 조용하면 나간 것으로 본다
+var RTC_TIMEOUT = 15000;   // 연결 시도 제한. 세대가 있어 재시도가 안전하므로 짧게 잡는다
+var RTC_PERM_TIMEOUT = 20000;  // 마이크 물음창 응답 대기 제한 (답이 없어도 버튼이 풀리게)
+
+/** "candidate:... typ host" 에서 종류만 뽑는다 */
+function candType(str) {
+  var m = /(^| )typ +(\w+)/.exec(str || '');
+  return m ? m[2] : '?';
+}
+/** 후보의 주소 부분 (candidate:<foundation> <comp> <proto> <pri> <ADDR> <PORT> ...) */
+function candAddr(str) {
+  var p = String(str || '').split(' ');
+  return p.length > 5 ? p[4] : '';
+}
+/** 브라우저가 로컬 IP 를 감추려고 넣는 mDNS 이름인가 */
+function isMdns(str) { return /\.local(\s|$)/.test(candAddr(str)); }
+
+/** 실제로 어떤 경로가 선택됐는지 읽는다 (원인 판정용) */
+function pollPair(link) {
+  if (!link.pc.getStats) return;
+  try {
+    link.pc.getStats(null).then(function (stats) {
+      var pairs = {}, cands = {};
+      stats.forEach(function (r) {
+        if (r.type === 'candidate-pair') pairs[r.id] = r;
+        else if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands[r.id] = r;
+      });
+      var best = null;
+      for (var k in pairs) {
+        var pr = pairs[k];
+        if (pr.state === 'succeeded' || pr.nominated) { best = pr; break; }
+      }
+      if (best) {
+        var a = cands[best.localCandidateId], b = cands[best.remoteCandidateId];
+        link.pair = (a ? a.candidateType : '?') + ' <-> ' + (b ? b.candidateType : '?');
+      }
+    }).catch(function () {});
+  } catch (e) {}
+}
+
+var Rtc = {
+  enabled: true,
+  supported: (typeof RTCPeerConnection !== 'undefined'),
+  links: Object.create(null),     // netId -> link
+  sig: Object.create(null),       // netId -> {d: 설명, c: [후보...]}  (재전송 가능한 상태)
+  gen: Object.create(null),       // netId -> 협상 세대. 재시도할 때마다 올린다
+  sendAt: 0,
+  open: 0, trying: 0, failed: 0,
+  bestRtt: 0,
+
+  reset: function () {
+    for (var k in this.links) this.drop(k);
+    this.links = Object.create(null);
+    this.sig = Object.create(null);
+    this.open = this.trying = this.failed = 0;
+  },
+
+  /** 상대가 보이면 연결을 시작한다. id 가 작은 쪽이 offer 를 만든다(충돌 방지). */
+  /** 호스트 <-> 각 클라이언트 링크만 만든다 (판정은 호스트가 하므로 메시가 필요 없다) */
+  wanted: function (peerId) {
+    return Net.isHost || peerId === Net.host;
+  },
+
+  ensure: function (peerId) {
+    if (!this.enabled || !this.supported) return;
+    if (this.links[peerId]) return;
+    if (!this.wanted(peerId)) return;
+    if (Net.id >= peerId) return;          // 제안은 id 작은 쪽만. 응답측은 offer 를 받고 만든다
+    this.gen[peerId] = (this.gen[peerId] || 0) + 1;
+    this.create(peerId, true, this.gen[peerId]);
+  },
+
+  create: function (peerId, initiator, gen) {
+    var self = this;
+    var pc;
+    try {
+      pc = new RTCPeerConnection({
+        iceServers: iceServers(),
+        iceCandidatePoolSize: 4,          // 후보를 미리 모아 연결을 앞당긴다
+        iceTransportPolicy: 'all'
+      });
+    }
+    catch (e) { this.failed++; return null; }
+
+    this.gen[peerId] = gen;
+    var link = {
+      id: peerId, pc: pc, dc: null, open: false, initiator: initiator, gen: gen,
+      startedAt: performance.now(), lastMsg: 0, rtt: 0, lastPing: 0,
+      remoteSet: false, pendingCand: [], bytes: 0,
+      appliedSdp: '', seenCand: Object.create(null),
+      myCandTypes: Object.create(null), theirCandTypes: Object.create(null),
+      sentCands: 0, gotCands: 0, note: '', ice: '',
+      myMdns: false, theirMdns: false, mySrflx: '', theirSrflx: '', pair: '',
+      iceLog: []
+    };
+    this.links[peerId] = link;
+    this.trying++;
+
+    pc.onicecandidate = function (e) {
+      if (!e.candidate) return;
+      var c = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
+      var ct = candType(c.candidate);
+      link.myCandTypes[ct] = 1;
+      if (ct === 'host' && isMdns(c.candidate)) link.myMdns = true;
+      if (ct === 'srflx' && !link.mySrflx) link.mySrflx = candAddr(c.candidate);
+      link.sentCands++;
+      self.putCand(peerId, c);
+    };
+    pc.onconnectionstatechange = function () {
+      var st = pc.connectionState;
+      link.note = st;
+      if (st === 'closed') self.drop(peerId, true, true);
+      else if (st === 'failed') self.drop(peerId, true);
+    };
+    pc.oniceconnectionstatechange = function () {
+      link.ice = pc.iceConnectionState;
+      if (link.iceLog[link.iceLog.length - 1] !== link.ice) link.iceLog.push(link.ice);
+      if (link.ice === 'failed') self.drop(peerId, true);
+    };
+
+    if (initiator) {
+      var dc = pc.createDataChannel('game', { ordered: false, maxRetransmits: 0 });
+      this.wire(link, dc);
+      pc.createOffer().then(function (o) {
+        return pc.setLocalDescription(o);
+      }).then(function () {
+        self.putDesc(peerId, { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+      }).catch(function () { self.drop(peerId, true); });
+    } else {
+      pc.ondatachannel = function (e) { self.wire(link, e.channel); };
+    }
+    return link;
+  },
+
+  wire: function (link, dc) {
+    var self = this;
+    link.dc = dc;
+    dc.binaryType = 'arraybuffer';
+    dc.onopen = function () {
+      if (link.open) return;
+      link.open = true;
+      self.open++;
+      self.trying = Math.max(0, self.trying - 1);
+      link.lastMsg = performance.now();
+      self.wire2(link);
+      UIEvents.onRtc && UIEvents.onRtc();
+    };
+    dc.onclose = function () { self.drop(link.id, true, true); };
+    dc.onmessage = function (e) { self.onData(link, e.data); };
+  },
+
+  /** 링크가 열렸을 때 역할을 정한다 */
+  wire2: function (link) {
+    /* 실제로 붙었으니 죽었다고 본 게 틀렸다. 후보로 되돌린다. */
+    Net.markAlive(link.id);
+    if (Net.isHost) {
+      Host.start();
+      Host.addClient(link);
+    } else if (link.id === Net.host) {
+      Ws.attachRtc(link, Net.name);
+      UIEvents.onJoinHost && UIEvents.onJoinHost();
+    }
+  },
+
+  /**
+   * hard = 상대가 실제로 사라진 것(채널이 닫힘). 이 경우에만 죽음으로 표시해
+   * 서버가 알아채기 전에 다음 사람에게 호스트를 넘긴다.
+   * 재시도 타임아웃은 상대가 살아 있을 수 있으므로 표시하지 않는다.
+   */
+  drop: function (peerId, countFail, hard) {
+    var wasMyHost = (Ws.viaRtc && peerId === Net.host);
+    if (hard) Net.markDead(peerId);          // 여기서 Net.host 가 바뀔 수 있다
+    if (Host.active) Host.removeClient(peerId);
+    if (wasMyHost) {
+      Ws.detachRtc();
+      UIEvents.onLeaveHost && UIEvents.onLeaveHost();
+    }
+    var link = this.links[peerId];
+    if (!link) return;
+    if (link.open) this.open = Math.max(0, this.open - 1);
+    else this.trying = Math.max(0, this.trying - 1);
+    if (countFail) this.failed++;
+    try { if (link.dc) link.dc.close(); } catch (e) {}
+    try { link.pc.close(); } catch (e) {}
+    delete this.links[peerId];
+    delete this.sig[peerId];
+    UIEvents.onRtc && UIEvents.onRtc();
+  },
+
+  /* --------------------------------------------------- 시그널 (Apps Script)
+     Apps Script 경유는 느리고 유실될 수 있어서, 시그널을 "이벤트 스트림"이 아니라
+     "다시 보내도 되는 상태"로 들고 있는다. 연결될 때까지 매번 통째로 보낸다.       */
+  putDesc: function (peerId, desc) {
+    var b = this.sig[peerId] || (this.sig[peerId] = { c: [] });
+    b.d = desc;
+  },
+  putCand: function (peerId, cand) {
+    var b = this.sig[peerId] || (this.sig[peerId] = { c: [] });
+    b.c.push(cand);
+    if (b.c.length > 24) b.c.shift();
+  },
+  /** Net 이 payload 에 실을 묶음 (아직 안 붙은 상대 것만) */
+  outbox: function () {
+    var out = [];
+    for (var id in this.sig) {
+      var l = this.links[id];
+      if (l && l.open) continue;                 // 붙었으면 그만 보낸다
+      var b = this.sig[id];
+      if (!b.d && !b.c.length) continue;
+      out.push({ to: id, d: b.d, c: b.c, n: this.gen[id] || 1 });
+    }
+    return out;
+  },
+
+  /** 상대가 보낸 묶음을 적용한다. 같은 것을 여러 번 받아도 안전하다. */
+  onBundle: function (from, b) {
+    if (!this.enabled || !this.supported || !b || b.to !== Net.id) return;
+    var self = this;
+    var gen = b.n || 1;
+    var link = this.links[from];
+
+    /* 상대가 새 세대로 다시 시작했으면 내 쪽도 통째로 버리고 새로 만든다.
+       (예전에는 한쪽만 재시도해서 상대의 낡은 연결이 새 offer 를 못 받아 영구히 꼬였다) */
+    if (link && gen > link.gen) { this.drop(from); link = null; }
+    if (link && gen < link.gen) return;                 // 지난 시도의 잔재 - 무시
+
+    if (!link && b.d && b.d.type === 'offer') link = this.create(from, false, gen);
+    if (!link) return;
+
+    /* 설명(offer/answer)은 처음 본 것만 적용 */
+    if (b.d && b.d.sdp && link.appliedSdp !== b.d.sdp) {
+      var wantOffer = (b.d.type === 'offer' && !link.initiator);
+      var wantAnswer = (b.d.type === 'answer' && link.initiator);
+      if (wantOffer || wantAnswer) {
+        link.appliedSdp = b.d.sdp;
+        var pc = link.pc;
+        pc.setRemoteDescription(b.d).then(function () {
+          link.remoteSet = true;
+          self.flushCand(link);
+          if (!wantOffer) return null;
+          return pc.createAnswer().then(function (a) {
+            return pc.setLocalDescription(a);
+          }).then(function () {
+            self.putDesc(from, { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+          });
+        }).catch(function (e) { link.note = 'sdp: ' + e.message; });
+      }
+    }
+
+    /* 후보는 처음 본 것만 추가 */
+    if (b.c) {
+      for (var i = 0; i < b.c.length; i++) {
+        var c = b.c[i];
+        if (!c || !c.candidate) continue;
+        if (link.seenCand[c.candidate]) continue;
+        link.seenCand[c.candidate] = 1;
+        link.gotCands++;
+        var tct = candType(c.candidate);
+        link.theirCandTypes[tct] = 1;
+        if (tct === 'host' && isMdns(c.candidate)) link.theirMdns = true;
+        if (tct === 'srflx' && !link.theirSrflx) link.theirSrflx = candAddr(c.candidate);
+        if (!link.remoteSet) { link.pendingCand.push(c); continue; }
+        try { link.pc.addIceCandidate(c); } catch (e) {}
+      }
+    }
+  },
+
+  flushCand: function (link) {
+    for (var i = 0; i < link.pendingCand.length; i++) {
+      try { link.pc.addIceCandidate(link.pendingCand[i]); } catch (e) {}
+    }
+    link.pendingCand.length = 0;
+  },
+
+  /* ------------------------------------------------------------ 데이터
+     호스트는 클라이언트 입력을, 클라이언트는 호스트 스냅샷을 받는다.
+     server/ 와 같은 바이너리 프로토콜이라 클라이언트 코드가 그대로 재사용된다. */
+  onData: function (link, raw) {
+    link.lastMsg = performance.now();
+    if (!(raw instanceof ArrayBuffer)) return;
+    link.bytes += raw.byteLength;
+    var v = new DataView(raw);
+    if (Net.isHost) Host.onPacket(link.id, v);
+    else if (link.id === Net.host) { Ws.bytesIn += raw.byteLength; Ws.handle(v); }
+  },
+
+  /** 매 프레임 */
+  update: function (dt) {
+    if (!this.enabled || !this.supported) return;
+    var now = performance.now();
+
+    /* 호스트가 바뀌었으면 그 자리에서 역할을 다시 잡는다 */
+    if (this.wasHost !== Net.isHost || this.knownHost !== Net.host) {
+      this.wasHost = Net.isHost;
+      this.knownHost = Net.host;
+      if (!Net.isHost) Host.stop();
+      else Host.start();
+      for (var g in this.links) if (!this.wanted(g)) this.drop(g);
+      /* 새 호스트에게 곧바로 붙는다 (서버 응답을 기다리지 않는다) */
+      if (!Net.isHost && Net.host && Net.host !== Net.id) this.ensure(Net.host);
+    }
+
+    for (var k in this.links) {
+      var l = this.links[k];
+      if (!l.open && now - l.startedAt > RTC_TIMEOUT) { this.drop(k, true); continue; }
+      if (l.open) {
+        /* 브라우저가 채널 종료를 알려주기까지 몇 초 걸릴 수 있어 직접 잰다 */
+        var quiet = now - l.lastMsg;
+        var limit = (Ws.viaRtc && k === Net.host) ? HOST_GONE_MS
+                  : (Host.active ? GUEST_GONE_MS : RTC_STALE_MS * 8);
+        if (quiet > limit) { this.drop(k, true, true); continue; }
+      }
+      if (!l.open && now - (l.statAt || 0) > 1500) { l.statAt = now; pollPair(l); }
+    }
+
+    var best = 0;
+    for (k in this.links) {
+      var lk = this.links[k];
+      if (lk.open && (!best || lk.rtt < best)) best = lk.rtt;
+    }
+    if (Ws.viaRtc) this.bestRtt = Ws.rtt; else this.bestRtt = best;
+  },
+
+  /** 이 상대와 직통이 살아 있나 (살아 있으면 Apps Script 상태는 무시한다) */
+  isLive: function (peerId) {
+    var l = this.links[peerId];
+    return !!(l && l.open && performance.now() - l.lastMsg < RTC_STALE_MS);
+  },
+
+  localIpAllowed: false,
+
+  /**
+   * 브라우저는 사생활 보호를 위해 로컬 IP 를 <임의값>.local 이름으로 감춘다.
+   * 그 이름은 멀티캐스트 DNS 로 푸는데, 학교/회사 공유기는 멀티캐스트를 막는 일이 많아
+   * 같은 와이파이여도 서로를 못 찾는다.
+   *
+   * 페이지에 마이크/카메라 권한이 있으면 브라우저가 진짜 로컬 주소를 그대로 내보낸다.
+   * 그래서 권한만 한 번 받고 트랙은 즉시 끈다. 소리는 읽지도, 보내지도, 저장하지도 않는다.
+   */
+  exposeLocalIp: function (cb) {
+    var self = this;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      cb(false, '이 브라우저는 지원하지 않습니다');
+      return;
+    }
+    /* 물음창을 그냥 닫아버리면 브라우저가 성공도 실패도 안 알려주는 경우가 있다.
+       그대로 두면 버튼이 영원히 "요청 중" 으로 멈추므로 직접 시간을 잰다. */
+    var done = false;
+    var settle = function (ok, why) {
+      if (done) return;
+      done = true;
+      cb(ok, why);
+    };
+    setTimeout(function () { settle(false, '물음창에 답이 없습니다'); }, RTC_PERM_TIMEOUT);
+
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });   // 즉시 끈다 - 쓰지 않는다
+      self.grantedLocalIp();                  // 늦게 허용했어도 주소는 풀렸으니 적용한다
+      settle(true);
+    }, function (e) {
+      settle(false, e && e.name === 'NotAllowedError' ? '권한을 거부했습니다' : (e && e.name) || '실패');
+    }).catch(function () { settle(false, '실패'); });
+  },
+
+  /** 권한을 이미 받아둔 상태 (지난 번 허용 포함) */
+  grantedLocalIp: function () {
+    this.localIpAllowed = true;
+    /* 잘 되고 있는 연결은 건드리지 않는다.
+       감춰진 주소로 헤매던 것만 버리면, 제안측이 다음 세대로 진짜 주소를 들고 다시 건다. */
+    for (var k in this.links) if (!this.links[k].open) this.drop(k, false);
+  },
+
+  /**
+   * 지난 번에 허용해 둔 게 있으면 브라우저가 이미 진짜 주소를 내보내고 있다.
+   * 그 경우 굳이 다시 물어보지 않는다. (권한 API 가 없는 브라우저면 조용히 넘어간다)
+   */
+  checkLocalIp: function (cb) {
+    var self = this;
+    if (!navigator.permissions || !navigator.permissions.query) { cb(false); return; }
+    var q;
+    try { q = navigator.permissions.query({ name: 'microphone' }); }
+    catch (e) { cb(false); return; }
+    q.then(function (st) {
+      if (st && st.state === 'granted') { self.localIpAllowed = true; cb(true); }
+      else cb(false);
+    }, function () { cb(false); });
+  },
+
+  /**
+   * 상대 없이 혼자 하는 네트워크 점검.
+   * 임시 연결을 하나 만들어 어떤 주소 후보가 나오는지만 본다.
+   *   host  = 내 로컬 주소            (없으면 브라우저가 막은 것)
+   *   srflx = 공인 주소 (STUN 성공)   (없으면 STUN 이 막힘)
+   *   relay = 중계 주소 (TURN 성공)   (없으면 TURN 이 막히거나 죽음)
+   */
+  selfTest: function (cb) {
+    if (!this.supported) { cb('WebRTC 를 지원하지 않는 브라우저입니다.'); return; }
+    var pc;
+    try { pc = new RTCPeerConnection({ iceServers: iceServers(), iceTransportPolicy: 'all' }); }
+    catch (e) { cb('연결을 만들 수 없습니다: ' + e.message); return; }
+
+    var found = { host: '', srflx: '', relay: '' }, done = false, t0 = performance.now();
+    var finish = function () {
+      if (done) return;
+      done = true;
+      try { pc.close(); } catch (e) {}
+      var L = [];
+      L.push('=== 네트워크 점검 ===');
+      L.push('걸린 시간   : ' + Math.round((performance.now() - t0) / 100) / 10 + '초');
+      L.push('내 주소     : ' + (found.host || '없음') +
+             (isMdns('typ host ' + found.host) || /\.local/.test(found.host) ? '  (브라우저가 감춤)' : ''));
+      L.push('공인 주소   : ' + (found.srflx || '없음  ← STUN 이 막혔습니다'));
+      L.push('중계 주소   : ' + (found.relay || '없음  ← TURN 이 막혔거나 응답하지 않습니다'));
+      L.push('');
+      L.push('--- 해석 ---');
+      if (!found.host && !found.srflx && !found.relay) {
+        L.push('아무 주소도 못 얻었습니다. 네트워크가 완전히 막혀 있습니다.');
+      } else if (found.relay) {
+        L.push('중계까지 됩니다. 다른 망에 있는 사람과도 붙을 수 있습니다.');
+      } else if (found.srflx) {
+        if (/\.local/.test(found.host)) {
+          L.push('브라우저가 로컬 주소를 .local 이름으로 감췄습니다.');
+          L.push('같은 와이파이인데 안 붙는다면 [로컬 주소 공개] 를 두 기기 모두에서 눌러 보세요.');
+          L.push('');
+        }
+        L.push('공인 주소는 얻었지만 중계가 안 됩니다.');
+        L.push('같은 망이면 대개 붙고, 다른 망이면 공유기에 따라 실패할 수 있습니다.');
+        L.push('설정에서 직접 띄운 TURN 주소를 넣으면 확실해집니다 (deploy/turn.md).');
+      } else if (found.host) {
+        L.push('로컬 주소만 얻었습니다. STUN 이 막혀 있어 같은 망끼리만 가능합니다.');
+        if (/\.local/.test(found.host)) {
+          L.push('게다가 브라우저가 로컬 주소를 .local 이름으로 감췄습니다.');
+          L.push('공유기가 멀티캐스트를 막으면 이 이름이 안 풀려서 같은 망이어도 실패합니다.');
+          L.push('-> 아래 [로컬 주소 공개] 버튼을 두 기기 모두에서 눌러 보세요.');
+        }
+      }
+      cb(L.join('\n'));
+    };
+
+    pc.onicecandidate = function (e) {
+      if (!e.candidate) { finish(); return; }
+      var c = e.candidate.candidate;
+      var t = candType(c);
+      if (found[t] === '') found[t] = candAddr(c) + ':' + (c.split(' ')[5] || '');
+      if (found.host && found.srflx && found.relay) finish();
+    };
+    try {
+      pc.createDataChannel('probe');
+      pc.createOffer().then(function (o) { return pc.setLocalDescription(o); })
+        .catch(function (e) { cb('제안을 만들지 못했습니다: ' + e.message); done = true; });
+    } catch (e) { cb('점검 실패: ' + e.message); return; }
+    setTimeout(finish, 9000);
+  },
+
+  /** 진단 리포트 - 어디서 막혔는지 사람이 읽을 수 있게 */
+  report: function () {
+    var L = [];
+    L.push('=== 공용 방 ===');
+    L.push('연결 상태   : ' + (!Net.active ? '방에 안 들어와 있음'
+      : (Net.lastOkAt ? Math.round((performance.now() - Net.lastOkAt) / 100) / 10 + '초 전 응답 받음'
+                      : '아직 응답 없음')));
+    L.push('전송 방식   : ' + (Net.transportName || '-') +
+           '   왕복 ' + Math.round(Net.rtt) + 'ms' +
+           (Net.errors ? '   오류 ' + Net.errors + '회' : ''));
+    L.push('내 id       : ' + Net.id + (Net.serverMe && Net.serverMe !== Net.id
+           ? '   (서버 인식: ' + Net.serverMe + ' ← 다릅니다!)' : ''));
+    L.push('서버가 본 방: ' + (Net.members.length
+           ? Net.members.length + '명  [' + Net.members.join(', ') + ']'
+           : '(비어 있음)'));
+    L.push('방 이름     : ' + (Net.room || '-'));
+    L.push('내 버전     : ' + (window.BUILD_VER || '?'));
+    var vers = [], mismatch = false;
+    for (var pv in Net.peerVer) {
+      vers.push(pv + ' = ' + Net.peerVer[pv]);
+      if (Net.peerVer[pv] !== window.BUILD_VER) mismatch = true;
+    }
+    L.push('상대 버전   : ' + (vers.length ? vers.join(', ') : '(아직 모름)'));
+    if (mismatch) {
+      L.push('');
+      L.push('★ 버전이 서로 다릅니다. 한쪽이 옛 페이지를 캐시하고 있습니다.');
+      L.push('  옛 버전은 방 이름부터 달라서 같은 주소를 열어도 못 만납니다.');
+      L.push('  아이패드: 사파리 주소창 새로고침을 길게 눌러 [캐시 지우고 새로고침]');
+      L.push('  또는 설정 → Safari → 방문 기록 및 웹 사이트 데이터 지우기');
+    }
+    L.push('내 화면의 상대: ' + Object.keys(Net.peers).length + '명');
+    if (Net.peerCount < 2) {
+      L.push('');
+      L.push('※ 서버가 나 혼자로 보고 있습니다. 상대가 같은 방에 못 들어온 상태입니다.');
+      L.push('  확인할 것');
+      L.push('   1) 두 기기가 정말 같은 /exec 주소를 열었는가');
+      L.push('      (편집기 미리보기 /dev 와 배포 주소 /exec 는 다른 주소입니다)');
+      L.push('   2) 코드를 고친 뒤 [배포 관리 → 편집 → 새 버전 → 배포] 를 했는가');
+      L.push('   3) 배포 액세스 권한이 [모든 사용자] 인가');
+      L.push('   4) 상대도 [공용 방 입장] 을 눌렀는가 (혼자 연습하기는 방에 안 들어갑니다)');
+    }
+    L.push('');
+    L.push('=== WebRTC 직통 ===');
+    L.push('지원        : ' + (this.supported ? '예' : '아니오'));
+    L.push('연결        : ' + this.open + '명 성립 / ' + this.trying + '명 시도 중 / ' +
+           this.failed + '회 실패');
+    L.push('로컬 주소   : ' + (this.localIpAllowed ? '공개함' : '브라우저가 감추는 중'));
+    L.push('');
+    var any = false;
+    for (var id in this.links) {
+      any = true;
+      var l = this.links[id];
+      L.push('상대 ' + id);
+      L.push('  상태        : ' + (l.open ? '직통 연결됨 (' + Math.round(l.rtt) + 'ms)'
+                                          : (l.note || l.ice || '협상 중')));
+      L.push('  역할        : ' + (l.initiator ? '제안(offer)' : '응답(answer)'));
+      L.push('  내 주소후보 : ' + (Object.keys(l.myCandTypes).join(', ') || '아직 없음') +
+             ' (' + l.sentCands + '개)');
+      L.push('  상대 후보   : ' + (Object.keys(l.theirCandTypes).join(', ') || '아직 없음') +
+             ' (' + l.gotCands + '개)');
+      L.push('  상대 설명   : ' + (l.appliedSdp ? '받음' : '아직 못 받음'));
+      L.push('  ICE 상태    : ' + (l.ice || '-') + (l.pair ? '  경로 ' + l.pair : ''));
+      if (l.iceLog.length) L.push('  ICE 진행    : ' + l.iceLog.join(' > '));
+      L.push('  협상 세대   : ' + l.gen + '회차');
+      L.push('  주소 감춤   : 나 ' + (l.myMdns ? 'mDNS(.local)' : '실주소') +
+             ' / 상대 ' + (l.theirMdns ? 'mDNS(.local)' : '실주소'));
+      L.push('  중계(TURN)  : ' + (l.myCandTypes.relay ? '내 후보 있음' : '내 후보 없음') +
+             ' / ' + (l.theirCandTypes.relay ? '상대 후보 있음' : '상대 후보 없음') +
+             (l.pair && l.pair.indexOf('relay') >= 0 ? '  ← 중계로 연결됨' : ''));
+      if (l.mySrflx || l.theirSrflx) {
+        L.push('  공인 주소   : 나 ' + (l.mySrflx || '-') + ' / 상대 ' + (l.theirSrflx || '-') +
+               (l.mySrflx && l.mySrflx === l.theirSrflx ? '  (같은 공인 IP = 같은 망)' : ''));
+      }
+      L.push('  경과        : ' + Math.round((performance.now() - l.startedAt) / 100) / 10 + '초');
+      L.push('');
+    }
+    if (!any) L.push('아직 연결을 시도한 상대가 없습니다.');
+
+    L.push('--- 해석 ---');
+    if (!this.supported) L.push('브라우저가 WebRTC 를 지원하지 않습니다.');
+    else if (Net.peerCount < 2) L.push('같은 주소로 다른 사람이 들어와야 직통이 생깁니다.');
+    else if (this.open) L.push('정상입니다. 직통으로 통신 중입니다.');
+    else {
+      var haveMine = false, haveTheirs = false, haveDesc = false;
+      for (var k in this.links) {
+        if (this.links[k].sentCands) haveMine = true;
+        if (this.links[k].gotCands) haveTheirs = true;
+        if (this.links[k].appliedSdp) haveDesc = true;
+      }
+      if (!haveDesc) L.push('상대의 연결 설명이 안 옵니다. Apps Script 중계가 느리거나 막혔습니다.');
+      else if (!haveMine) L.push('내 주소 후보가 안 만들어집니다. STUN(stun.l.google.com) 이 막혔을 수 있습니다.');
+      else if (!haveTheirs) L.push('상대 주소 후보가 안 옵니다. 상대 쪽에서 막혔을 가능성이 큽니다.');
+      else {
+        /* 후보는 오갔는데 연결이 안 되는 경우 - 원인을 좁힌다 */
+        var mdns = false, sameLan = false, diffLan = false, gotSrflx = false;
+        for (var k2 in this.links) {
+          var L2 = this.links[k2];
+          if (L2.myMdns || L2.theirMdns) mdns = true;
+          if (L2.mySrflx) gotSrflx = true;
+          if (L2.mySrflx && L2.mySrflx === L2.theirSrflx) sameLan = true;
+          else if (L2.mySrflx && L2.theirSrflx) diffLan = true;
+        }
+        L.push('후보는 서로 받았는데 ICE 연결 확인이 실패했습니다.');
+        if (sameLan || (!gotSrflx && mdns)) {
+          L.push('');
+          L.push('[같은 망으로 보입니다]');
+          if (mdns) {
+            L.push('· 브라우저가 로컬 주소를 .local 이름으로 감추고 있습니다.');
+            L.push('  학교/회사 와이파이는 멀티캐스트를 막는 경우가 많아 이 이름이');
+            L.push('  서로 풀리지 않습니다. 이러면 같은 망이어도 직통이 안 됩니다.');
+            L.push('  -> 설정의 [로컬 주소 공개] 를 두 기기 모두에서 누르면 풀립니다.');
+          }
+          L.push('· 공유기의 단말 격리(AP isolation / 클라이언트 격리)가 켜져 있어도 막힙니다.');
+          L.push('  -> 개인 핫스팟으로 둘 다 옮기면 대개 붙습니다.');
+        } else if (diffLan) {
+          var haveRelay = false;
+          for (var k3 in this.links) if (this.links[k3].myCandTypes.relay) haveRelay = true;
+          L.push('');
+          L.push('[서로 다른 망입니다]');
+          if (!haveRelay) {
+            L.push('· 중계(TURN) 후보를 못 얻었습니다. 직통 경로가 없으면 연결이 안 됩니다.');
+            L.push('  설정 → TURN 서버에 직접 띄운 coturn 주소를 넣어 보세요.');
+            L.push('  (기본값인 무료 공개 중계가 막혔거나 응답하지 않는 상태입니다)');
+          } else {
+            L.push('· 중계 후보는 얻었는데 아직 안 붙었습니다. 몇 초 더 기다려 보세요.');
+            L.push('  계속 안 되면 상대 쪽에서 중계가 막힌 것입니다.');
+          }
+        } else {
+          L.push('· UDP 아웃바운드가 막혀 있을 가능성이 큽니다.');
+        }
+        L.push('');
+        L.push('[권장] 실시간이 꼭 필요하면 Cloud Run 서버를 쓰세요.');
+        L.push('  주소가 *.run.app 이라 구글 도메인이고 WebSocket 을 지원합니다.');
+        L.push('  20~50ms 로 붙습니다. deploy/cloudrun.md 참고.');
+      }
+    }
+    return L.join('\n');
+  },
+
+  status: function () {
+    if (!this.supported) return 'WebRTC 미지원';
+    if (this.open) return '직통 ' + this.open + '명 · ' + Math.round(this.bestRtt) + 'ms';
+    if (this.trying) return '직통 연결 시도 중…';
+    return '';
+  }
+};
+</script>

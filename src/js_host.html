@@ -1,0 +1,336 @@
+<script>
+'use strict';
+/* =========================================================================
+   호스트 모드 - 브라우저 하나가 server/room.js 와 같은 일을 한다.
+
+   왜 필요한가
+     각자 자기 화면에서 따로 시뮬레이션하면 상대 탱크가 내 쪽 도형/탄환과 충돌해
+     제멋대로 밀리고, 탄환도 각자 따로 만들어내서 위치가 어긋난다. 지연이 2ms 여도
+     구조가 어긋나 있으면 순간이동처럼 보인다.
+
+   그래서 방에 가장 먼저 들어온 사람(호스트)이 전부 판정하고 나머지는 그림만 받는다.
+   서버와 같은 바이너리 프로토콜을 쓰므로 클라이언트 코드는 그대로 재사용된다.
+   ========================================================================= */
+
+var HOST_TPS = 25;              // 원본과 같은 틱레이트
+var HOST_ROSTER_EVERY = 12;     // 스냅샷 12번마다 명단
+var HOST_VIEW_MARGIN = 300;
+
+var Host = {
+  active: false,
+  clients: Object.create(null),   // netId -> {link, tank, input, pendingStat, pendingTank, dead, name}
+  tick: 0, acc: 0, nextId: 1,
+
+  start: function () {
+    if (this.active) return;
+    this.active = true;
+    this.clients = Object.create(null);
+    this.tick = 0; this.acc = 0;
+    /* 죽어서 치워지는 손님 탱크의 참조를 놓지 않으면, 그 자리를 다음 사람이 받아
+       엉뚱한 탱크를 조종하게 된다 */
+    var self = this;
+    World.onTankGone = function (t) {
+      for (var id in self.clients) {
+        var c = self.clients[id];
+        if (c.tank !== t) continue;
+        /* 치워지기 전에 사망을 반드시 알린다. 방송 차례를 기다리면 탱크가 이미 없다. */
+        if (!c.dead) { c.dead = true; self.sendDied(c, t); }
+        c.tank = null;
+      }
+    };
+    UIEvents.onHost && UIEvents.onHost(true);
+  },
+
+  stop: function () {
+    if (!this.active) return;
+    for (var id in this.clients) this.removeClient(id);
+    this.clients = Object.create(null);
+    this.active = false;
+    World.onTankGone = null;
+    UIEvents.onHost && UIEvents.onHost(false);
+  },
+
+  /* ---------------------------------------------------- 접속/해제 */
+  addClient: function (link) {
+    if (this.clients[link.id]) return;
+    var c = {
+      link: link, tank: null, name: '?',
+      input: { mvx: 0, mvy: 0, aimX: 0, aimY: 0, fire: false, repel: false, spin: false },
+      pendingStat: [], pendingTank: -1, dead: false, cid: this.nextId++
+    };
+    this.clients[link.id] = c;
+    this.sendWelcome(c);
+  },
+
+  removeClient: function (id) {
+    var c = this.clients[id];
+    if (!c) return;
+    if (c.tank) this.killTank(c.tank);
+    delete this.clients[id];
+  },
+
+  killTank: function (t) {
+    destroyDrones(t);
+    var arr = World.tanks, i = arr.indexOf(t);
+    if (i >= 0) { arr[i] = arr[arr.length - 1]; arr.pop(); }
+    release(t);
+  },
+
+  spawn: function (c, name) {
+    if (c.tank) this.killTank(c.tank);
+    var t = World.createTank(String(name || 'unnamed').slice(0, 16), false);
+    t.team = 20000 + c.cid;
+    t.color = COLOR.EnemyTank;
+    c.tank = t;
+    c.name = t.name;
+    c.dead = false;
+    return t;
+  },
+
+  /* ------------------------------------------------------ 패킷 수신 */
+  onPacket: function (id, v) {
+    var c = this.clients[id];
+    if (!c) return;
+    switch (v.getUint8(0)) {
+      case C_JOIN: {
+        var n = Math.min(v.getUint8(1), v.byteLength - 2);
+        if (n < 0) n = 0;
+        var bytes = new Uint8Array(v.buffer, v.byteOffset + 2, n);
+        var name = '?';
+        try { name = new TextDecoder().decode(bytes); } catch (e) {}
+        var t = this.spawn(c, name);
+        /* 호스트가 바뀌어 다시 붙은 경우 - 진행 상황을 이어준다 */
+        var o = 2 + n;
+        if (t && v.byteLength >= o + 14) {
+          t.scoreVal = v.getUint32(o, true); o += 4;
+          var lv = Math.max(1, Math.min(MAX_PLAYER_LEVEL, v.getUint8(o))); o += 1;
+          var did = v.getUint8(o); o += 1;
+          for (var si = 0; si < 8; si++) t.stat[si] = Math.max(0, Math.min(MAX_STAT, v.getUint8(o + si)));
+          o += 8;
+          if (TANK_BY_ID[did]) { t.def = TANK_BY_ID[did]; World.buildBarrels(t); }
+          t.level = lv;
+          t.statsSpent = 0;
+          for (si = 0; si < 8; si++) t.statsSpent += t.stat[si];
+          t.statsAvailable = Math.max(0, calculateStatCount(lv) - t.statsSpent);
+          t.maxHealth = 0;
+          calcStats(t, true);
+        }
+        /* 있던 자리를 이어준다. 호스트가 바뀌었다고 아무 데나 옮기면 순간이동이다.
+           (죽어 있었거나 옛 버전이면 NaN 이 와서 findSpawn 자리를 그대로 쓴다) */
+        if (t && v.byteLength >= o + 8) {
+          var jx = v.getFloat32(o, true), jy = v.getFloat32(o + 4, true);
+          if (jx === jx && jy === jy) {          // NaN 이 아니면
+            var h = World.half;
+            t.x = t.px = clamp(jx, -h, h);
+            t.y = t.py = clamp(jy, -h, h);
+            t.vx = t.vy = 0;
+          }
+        }
+        break;
+      }
+      case C_INPUT: {
+        c.input.aimX = v.getInt16(1, true);
+        c.input.aimY = v.getInt16(3, true);
+        var f = v.getUint8(5);
+        c.input.fire = !!(f & 1);
+        c.input.repel = !!(f & 2);
+        c.input.spin = !!(f & 4);
+        c.input.mvx = v.getInt8(6) / 100;
+        c.input.mvy = v.getInt8(7) / 100;
+        break;
+      }
+      case C_STAT: {
+        var si = v.getUint8(1);
+        if (si < 8 && c.pendingStat.length < 40) c.pendingStat.push(si);
+        break;
+      }
+      case C_TANK: c.pendingTank = v.getUint8(1); break;
+      case C_PING: {
+        var buf = new ArrayBuffer(5), o = new DataView(buf);
+        o.setUint8(0, S_PONG);
+        o.setUint32(1, v.getUint32(1, true), true);
+        this.send(c, buf);
+        break;
+      }
+      case C_RESPAWN: this.spawn(c, c.name); break;
+    }
+  },
+
+  send: function (c, buf) {
+    if (c.link && c.link.dc && c.link.dc.readyState === 'open') {
+      try { c.link.dc.send(buf); } catch (e) {}
+    }
+  },
+
+  /* -------------------------------------------- 매 프레임 (main 루프) */
+  applyInputs: function () {
+    for (var id in this.clients) {
+      var c = this.clients[id], t = c.tank;
+      if (!t || !t.alive || t.dying) continue;
+      t.mvx = c.input.mvx; t.mvy = c.input.mvy;
+      t.aimX = t.x + c.input.aimX; t.aimY = t.y + c.input.aimY;
+      t.firing = c.input.fire;
+      t.repel = c.input.repel;
+      t.autoSpin = c.input.spin;
+      while (c.pendingStat.length) upgradeStat(t, c.pendingStat.shift());
+      if (c.pendingTank >= 0) { upgradeTank(t, c.pendingTank); c.pendingTank = -1; }
+    }
+  },
+
+  broadcast: function (dt) {
+    this.acc += dt;
+    var step = 1 / HOST_TPS;
+    if (this.acc < step) return;
+    this.acc = this.acc % step;
+    this.tick++;
+
+    var roster = (this.tick % HOST_ROSTER_EVERY === 0) ? this.buildRoster() : null;
+    for (var id in this.clients) {
+      var c = this.clients[id];
+      if (!c.link || !c.link.open) continue;
+      var t = c.tank;
+      if (t && !c.dead && (!t.alive || t.dying)) { c.dead = true; this.sendDied(c, t); }
+      /* 죽는 중이면 보내지 않는다. 보내면 손님 쪽 applySelf 가 되살려버린다. */
+      if (t && t.alive && !t.dying) this.send(c, this.buildSelf(t));
+      this.send(c, this.buildSnapshot(t));
+      if (roster) this.send(c, roster);
+    }
+  },
+
+  /* ------------------------------------------------------- 패킷 작성 */
+  sendWelcome: function (c) {
+    var buf = new ArrayBuffer(14), v = new DataView(buf);
+    v.setUint8(0, S_WELCOME);
+    v.setUint32(1, c.cid, true);
+    v.setUint32(5, World.seed >>> 0, true);
+    v.setUint32(9, Math.round(World.half), true);
+    v.setUint8(13, HOST_TPS);
+    this.send(c, buf);
+  },
+
+  sendDied: function (c, t) {
+    var killer = (t.killer && t.killer.name) ? t.killer.name : '';
+    var nb = new TextEncoder().encode(killer);
+    var buf = new ArrayBuffer(10 + nb.length), v = new DataView(buf);
+    v.setUint8(0, S_DIED);
+    v.setUint32(1, Math.max(0, t.scoreVal | 0), true);
+    v.setUint16(5, t.level, true);
+    v.setUint16(7, t.kills, true);
+    v.setUint8(9, nb.length);
+    new Uint8Array(buf, 10).set(nb);
+    this.send(c, buf);
+  },
+
+  buildSelf: function (t) {
+    var buf = new ArrayBuffer(48), v = new DataView(buf), o = 0;
+    v.setUint8(o, S_SELF); o += 1;
+    v.setUint32(o, this.tick, true); o += 4;
+    v.setUint16(o, t.id & 0xFFFF, true); o += 2;
+    v.setFloat32(o, t.x, true); o += 4;
+    v.setFloat32(o, t.y, true); o += 4;
+    v.setFloat32(o, t.vx, true); o += 4;
+    v.setFloat32(o, t.vy, true); o += 4;
+    v.setUint32(o, Math.max(0, t.scoreVal | 0), true); o += 4;
+    v.setUint16(o, Math.max(0, Math.round(t.health)), true); o += 2;
+    v.setUint16(o, Math.max(1, Math.round(t.maxHealth)), true); o += 2;
+    v.setUint8(o, t.level); o += 1;
+    v.setUint8(o, t.def.id); o += 1;
+    v.setUint8(o, t.statsAvailable); o += 1;
+    for (var i = 0; i < 8; i++) { v.setUint8(o, t.stat[i]); o += 1; }
+    v.setUint8(o, Math.round(t.opacity * 255)); o += 1;
+    return buf.slice(0, o);
+  },
+
+  buildSnapshot: function (viewer) {
+    var cx = viewer ? viewer.x : 0, cy = viewer ? viewer.y : 0;
+    var fov = cameraFOV(viewer ? viewer.def.ff : 1, viewer ? viewer.level : 1);
+    var halfH = (1080 / fov) / 2 + HOST_VIEW_MARGIN;
+    var halfW = halfH * 2 + HOST_VIEW_MARGIN;
+    var x0 = cx - halfW, x1 = cx + halfW, y0 = cy - halfH, y1 = cy + halfH;
+
+    var rec = [];
+    var push = function (e, kind, sub, color, flags) {
+      if (e.x < x0 || e.x > x1 || e.y < y0 || e.y > y1) return;
+      rec.push({ id: e.id, kind: kind, sub: sub, sides: Math.min(7, e.sides | 0),
+                 flags: flags, x: e.x, y: e.y, angle: e.angle, r: e.r, color: color,
+                 health: Math.max(0, Math.min(255, Math.round(e.health / (e.maxHealth || 1) * 255))) });
+    };
+    var myTeam = viewer ? viewer.team : -1;
+    var i, e;
+    for (i = 0; i < World.tanks.length; i++) {
+      e = World.tanks[i];
+      if (!e.alive) continue;
+      if (e.opacity < 0.02 && e !== viewer) continue;
+      push(e, K_TANK, e.def.id, e === viewer ? 0 : 1,
+           (e.dying ? 1 : 0) | (e.opacity < 0.95 ? 2 : 0));
+    }
+    for (i = 0; i < World.shapes.length; i++) {
+      e = World.shapes[i];
+      if (!e.alive) continue;
+      push(e, K_SHAPE, 0, hostShapeColor(e), e.dying ? 1 : 0);
+    }
+    for (i = 0; i < World.projs.length; i++) {
+      e = World.projs[i];
+      if (!e.alive) continue;
+      push(e, K_PROJ, e.sub, e.sub === P_NECRO ? 6 : (e.team === myTeam ? 0 : 1),
+           (e.dying ? 1 : 0) | (e.isStar ? 2 : 0));
+    }
+
+    var buf = new ArrayBuffer(7 + rec.length * ENT_BYTES), v = new DataView(buf), o = 0;
+    v.setUint8(o, S_SNAPSHOT); o += 1;
+    v.setUint32(o, this.tick, true); o += 4;
+    v.setUint16(o, rec.length, true); o += 2;
+    for (i = 0; i < rec.length; i++) {
+      var r = rec[i];
+      v.setUint16(o, r.id & 0xFFFF, true); o += 2;
+      v.setUint8(o, (r.kind & 3) | ((r.sides & 7) << 2) | ((r.flags & 7) << 5)); o += 1;
+      v.setUint8(o, r.sub & 0xFF); o += 1;
+      v.setInt16(o, Math.round(r.x / 4), true); o += 2;
+      v.setInt16(o, Math.round(r.y / 4), true); o += 2;
+      v.setInt16(o, Math.round(r.angle * 5000), true); o += 2;
+      v.setUint16(o, Math.round(r.r * 4), true); o += 2;
+      v.setUint8(o, r.color & 0xFF); o += 1;
+      v.setUint8(o, r.health & 0xFF); o += 1;
+    }
+    return buf;
+  },
+
+  buildRoster: function () {
+    var rows = [];
+    for (var i = 0; i < World.tanks.length; i++) {
+      var e = World.tanks[i];
+      if (e.alive && !e.dying) rows.push(e);
+    }
+    rows.sort(function (a, b) { return b.scoreVal - a.scoreVal; });
+    rows = rows.slice(0, 32);
+
+    var enc = new TextEncoder();
+    var names = rows.map(function (e) { return enc.encode(e.name); });
+    var size = 3, k;
+    for (k = 0; k < rows.length; k++) size += 13 + names[k].length;
+    var buf = new ArrayBuffer(size), v = new DataView(buf), o = 0;
+    v.setUint8(o, S_ROSTER); o += 1;
+    v.setUint16(o, rows.length, true); o += 2;
+    for (k = 0; k < rows.length; k++) {
+      var e2 = rows[k];
+      v.setUint16(o, e2.id & 0xFFFF, true); o += 2;
+      v.setUint32(o, Math.max(0, e2.scoreVal | 0), true); o += 4;
+      v.setUint8(o, e2.level); o += 1;
+      v.setUint8(o, e2.def.id); o += 1;
+      v.setInt16(o, Math.round(e2.x / 4), true); o += 2;
+      v.setInt16(o, Math.round(e2.y / 4), true); o += 2;
+      v.setUint8(o, names[k].length); o += 1;
+      new Uint8Array(buf, o).set(names[k]); o += names[k].length;
+    }
+    return buf.slice(0, o);
+  }
+};
+
+function hostShapeColor(e) {
+  if (e.shiny) return 7;
+  if (e.shapeKey === 'square') return 2;
+  if (e.shapeKey === 'triangle') return 3;
+  if (e.shapeKey === 'pentagon' || e.shapeKey === 'alphaPentagon') return 4;
+  return 5;
+}
+</script>

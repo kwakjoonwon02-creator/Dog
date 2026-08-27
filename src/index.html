@@ -1,0 +1,200 @@
+<!-- Diep Arena :: Google Apps Script Web App -->
+<script>
+  window.BOOT_SCORES = <?!= bootScores ?>;
+  window.EXEC_URL = "<?!= execUrl ?>";
+  window.BUILD_VER = "__BUILD__";
+</script>
+<style><?!= include('styles'); ?></style>
+
+<div id="stageWrap">
+  <div id="stage">
+    <canvas id="game"></canvas>
+
+    <!-- ============================ HUD ============================ -->
+    <div id="hud" class="hidden">
+      <!-- 좌상단: 탱크 진화 -->
+      <div id="upgradeTree" class="hidden">
+        <div id="utRows"></div>
+      </div>
+
+      <!-- 우상단: 순위표 -->
+      <div id="lb">
+        <div class="lb-title">Scoreboard</div>
+        <div id="lbRows"></div>
+      </div>
+
+      <!-- 좌하단: 스탯 -->
+      <div id="statsPanel"></div>
+
+      <!-- 하단 중앙: 점수 / 레벨 -->
+      <div id="bottom">
+        <div class="bar score"><i id="scoreFill"></i><span id="scoreText">Score: 0</span></div>
+        <div class="bar level"><i id="levelFill"></i><span id="levelText">Lv 1 Tank</span></div>
+        <div id="nameTag">unnamed</div>
+      </div>
+
+      <!-- 우하단: 미니맵 -->
+      <div id="minimapWrap"><canvas id="minimap" width="160" height="160"></canvas></div>
+
+      <div id="touchUI" class="hidden">
+        <div id="stickL" class="stick"><i></i></div>
+        <div id="stickR" class="stick"><i></i></div>
+      </div>
+
+      <div id="quickBtns">
+        <button class="qb" id="btnAutoFire" type="button">AUTO<br>FIRE</button>
+        <button class="qb" id="btnAutoSpin" type="button">AUTO<br>SPIN</button>
+        <button class="qb" id="btnFull" type="button">전체<br>화면</button>
+        <button class="qb" id="btnMenu" type="button">설정</button>
+      </div>
+
+      <div id="perf"></div>
+      <div id="toast"></div>
+    </div>
+
+    <!-- ========================== 시작 화면 ========================== -->
+    <div id="menu">
+      <div class="panel">
+        <h1>DIEP <span>ARENA</span></h1>
+        <p class="sub">ABCxFF/diepcustom 데이터 기반 · Google Apps Script 단독 구동
+          &nbsp;·&nbsp; <span id="verTag"></span></p>
+
+        <input id="nameInput" maxlength="16" placeholder="닉네임" autocomplete="off"
+               autocorrect="off" autocapitalize="off" spellcheck="false">
+
+        <div id="roomStatus">공용 방 확인 중…</div>
+
+        <button id="liveBtn" type="button">실시간 서버 접속</button>
+        <input id="wsInput" maxlength="120" placeholder="wss://내서버주소" autocomplete="off"
+               autocorrect="off" autocapitalize="off" spellcheck="false">
+
+        <button id="playBtn" class="ghost" type="button">공용 방 입장 (Apps Script · 느림)</button>
+        <button id="soloBtn" class="ghost" type="button">혼자 연습하기</button>
+
+        <div class="opts">
+          <label>봇 수
+            <select id="botSel">
+              <option value="0">없음</option>
+              <option value="4">4</option>
+              <option value="8" selected>8</option>
+              <option value="12">12</option>
+              <option value="18">18</option>
+            </select>
+          </label>
+          <label>화면 비율
+            <select id="ratioSel">
+              <option value="ipad">아이패드 4:3</option>
+              <option value="ipadpro">아이패드 프로 4.3:3</option>
+              <option value="wide">16:10</option>
+              <option value="hd">16:9</option>
+              <option value="fill">꽉 채우기</option>
+            </select>
+          </label>
+          <label>화질
+            <select id="qualSel">
+              <option value="2">고화질 (Retina)</option>
+              <option value="1.5">균형</option>
+              <option value="1">성능 우선</option>
+            </select>
+          </label>
+        </div>
+
+        <p class="note">
+          <b>실시간 서버</b>는 server/ 를 VPS 나 Cloud Run 에 올린 주소입니다. WebSocket 이라
+          20~50ms 로 진짜 실시간입니다. 서버가 게임 페이지도 같이 주므로 그 주소를 바로 열면
+          이 칸이 자동으로 채워집니다.<br><br>
+          <b>공용 방</b>은 Apps Script 만으로 도는 대체 경로입니다. 왕복이 400~1500ms 라
+          상대 움직임이 늦게 보입니다. 방화벽 때문에 서버에 못 붙을 때 쓰세요.<br><br>
+          이 주소를 연 사람은 모두 <b>같은 공용 방</b>에 들어갑니다. 방 이름은 없습니다.
+          Apps Script 는 WebSocket 을 못 쓰므로 요청을 항상 2개 물려두는 방식으로
+          지연을 RTT 수준까지 낮췄고, 내 탱크와 내 탄환은 100% 로컬에서 돌아가
+          조작 지연은 0 입니다. 봇은 가장 먼저 들어온 사람(호스트)이 굴립니다.
+        </p>
+
+        <div class="help">
+          <b>PC</b> 이동 WASD/방향키 · 조준 마우스 · 발사 좌클릭/스페이스 · 드론 밀기 우클릭<br>
+          자동발사 E · 자동회전 C · 스탯 1~8 · 진화 Y U I O H J K L<br>
+          <b>아이패드</b> 왼쪽 드래그 이동 · 오른쪽 드래그 조준+발사 · 버튼으로 스탯/진화 선택
+        </div>
+
+        <div id="hsBox" class="hs"></div>
+      </div>
+    </div>
+
+    <!-- ========================== 사망 화면 ========================== -->
+    <div id="dead" class="hidden">
+      <div class="panel">
+        <h2>You were destroyed</h2>
+        <div id="deadStats"></div>
+        <button id="againBtn" type="button">다시 시작</button>
+        <button id="menuBtn" class="ghost" type="button">메뉴로</button>
+      </div>
+    </div>
+
+    <!-- ============================ 설정 ============================ -->
+    <div id="settings" class="hidden">
+      <div class="panel">
+        <h2>설정</h2>
+        <div class="opts">
+          <label>화면 비율<select id="ratioSel2"></select></label>
+          <label>화질<select id="qualSel2"></select></label>
+          <label>격자<select id="gridSel"><option value="1">켜기</option><option value="0">끄기</option></select></label>
+          <label>FPS/핑<select id="fpsSel"><option value="1">켜기</option><option value="0">끄기</option></select></label>
+          <label>멀티 전송<select id="transSel">
+            <option value="auto">자동</option>
+            <option value="gas">google.script.run</option>
+            <option value="fetch">fetch (더 빠를 수 있음)</option>
+            <option value="local">이 브라우저 안에서만</option>
+          </select></label>
+        </div>
+        <div class="opts" style="grid-template-columns:1fr">
+          <label>다른 망끼리 연결 (TURN 중계)
+            <select id="turnSel">
+              <option value="1">무료 공개 중계 사용</option>
+              <option value="0">사용 안 함 (같은 망끼리만)</option>
+            </select>
+          </label>
+          <label>직접 띄운 TURN 주소 (있으면 이걸 씁니다)
+            <input id="turnUrlIn" placeholder="turn:내서버:3478" autocomplete="off" spellcheck="false">
+          </label>
+          <label>TURN 아이디
+            <input id="turnUserIn" placeholder="" autocomplete="off" spellcheck="false">
+          </label>
+          <label>TURN 비밀번호
+            <input id="turnPassIn" placeholder="" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <p class="note">
+          서로 <b>다른 망</b>에 있으면 공유기가 직통 경로를 안 열어주는 경우가 많아
+          중계 서버를 거쳐야 합니다. 기본값은 무료 공개 중계라 언제든 막힐 수 있고
+          게임 데이터가 제3자 서버를 지나갑니다. 확실히 하려면 coturn 을 직접 띄우세요.
+        </p>
+
+        <button id="netTestBtn" class="ghost" type="button">네트워크 점검 (상대 없이도 됨)</button>
+        <button id="exposeBtn" class="ghost" type="button">로컬 주소 공개 (같은 와이파이인데 안 붙을 때)</button>
+        <p class="note">
+          브라우저는 사생활 보호로 로컬 주소를 <b>.local</b> 이라는 가짜 이름으로 감춥니다.
+          공유기가 그 이름을 못 풀어주면 같은 와이파이여도 서로를 못 찾습니다.
+          <b>마이크 권한</b>이 있으면 브라우저가 진짜 주소를 내보내므로, 권한만 한 번 받고
+          마이크는 <b>즉시 끕니다</b>. 소리를 읽거나 보내거나 저장하지 않습니다.
+          <b>두 기기 모두에서</b> 눌러야 효과가 있습니다.
+        </p>
+        <button id="diagBtn" class="ghost" type="button">연결 진단</button>
+        <pre id="diagOut" class="diag hidden"></pre>
+        <button id="copyDiagBtn" class="ghost hidden" type="button">진단 결과 복사</button>
+        <button id="closeSet" type="button">닫기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<?!= include('js_data'); ?>
+<?!= include('js_core'); ?>
+<?!= include('js_client'); ?>
+<?!= include('js_rtc'); ?>
+<?!= include('js_net'); ?>
+<?!= include('js_ws'); ?>
+<?!= include('js_host'); ?>
+<?!= include('js_world'); ?>
+<?!= include('js_render'); ?>
+<?!= include('js_main'); ?>

@@ -1,0 +1,110 @@
+<script>
+'use strict';
+/* =========================================================================
+   엔진 코어 - 수학 / 시드 난수 / 공간분할 / 상수
+   ★ 이 파일은 브라우저와 Node 서버가 함께 쓴다. DOM 을 참조하면 안 된다.
+   물리 단위는 전부 diepcustom 원본(틱 기준)을 그대로 쓰고,
+   초 단위로 환산할 때만 TPS 를 곱한다.
+   ========================================================================= */
+
+var PI = Math.PI, TAU = PI * 2;
+
+/* src/Const/Enums.ts :: Stat */
+var S_SPEED = 0, S_RELOAD = 1, S_DMG = 2, S_PEN = 3,
+    S_BSPEED = 4, S_BODY = 5, S_HP = 6, S_REGEN = 7;
+var STAT_COUNT = 8, MAX_STAT = 7;
+
+var ARENA_HALF = ARENA_SIZE / 2;          // 11150 (원점 중심)
+
+/* src/Entity/Object.ts :: applyPhysics - 매 틱 velocity * 0.9 */
+var FRICTION = 0.9;
+/* src/Entity/Tank/TankBody.ts :: baseSize */
+var BASE_SIZE = 50;
+
+/* 조정 가능한 값 (원본 그대로면 1) */
+var TUNE = {
+  botCount: 12,
+  shapeCount: WANTED_SHAPES,   // ShapeManager.wantedShapes = 1000 (원본 그대로)
+  arenaScale: 1,
+  regenOutOfCombat: 1,    // 1 = 원본 그대로
+  substep: 1 / 60
+};
+
+/* ------------------------------------------------------------------ 수학 */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function rndInt(a, b) { return (a + Math.random() * (b - a + 1)) | 0; }
+function angDiff(a, b) { var d = (b - a) % TAU; if (d > PI) d -= TAU; else if (d < -PI) d += TAU; return d; }
+function angLerp(a, b, t) { return a + angDiff(a, b) * t; }
+function dist2(ax, ay, bx, by) { var dx = bx - ax, dy = by - ay; return dx * dx + dy * dy; }
+function normAngle(a) { a %= TAU; return a < 0 ? a + TAU : a; }
+
+/** 테두리용 어두운 색 (diep 는 본체색보다 어두운 선을 그린다) */
+var _shadeCache = Object.create(null);
+function shade(hex, f) {
+  var key = hex + f, c = _shadeCache[key];
+  if (c !== undefined) return c;
+  var n = parseInt(hex.slice(1), 16);
+  var r = clamp(((n >> 16) & 255) * f | 0, 0, 255);
+  var g = clamp(((n >> 8) & 255) * f | 0, 0, 255);
+  var b = clamp((n & 255) * f | 0, 0, 255);
+  c = '#' + (1 << 24 | r << 16 | g << 8 | b).toString(16).slice(1);
+  _shadeCache[key] = c;
+  return c;
+}
+
+/* ------------------------------------------------- 시드 난수 (멀티 동기화용)
+   모든 클라이언트가 같은 시드로 같은 도형 배치를 만들기 위해 필요하다. */
+function Rng(seed) { this.s = (seed >>> 0) || 1; }
+Rng.prototype.next = function () {
+  /* mulberry32 */
+  var t = (this.s += 0x6D2B79F5);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+Rng.prototype.range = function (a, b) { return a + this.next() * (b - a); };
+Rng.prototype.int = function (a, b) { return (a + this.next() * (b - a + 1)) | 0; };
+function hashStr(s) {
+  var h = 2166136261 >>> 0;
+  for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+/* --------------------------------------------- 균등 격자 (src/Physics/HashGrid) */
+function SpatialGrid(cell) { this.cell = cell; this.map = new Map(); }
+SpatialGrid.prototype.clear = function () { this.map.clear(); };
+SpatialGrid.prototype.insert = function (e) {
+  var c = this.cell;
+  var x0 = Math.floor((e.x - e.r) / c), x1 = Math.floor((e.x + e.r) / c);
+  var y0 = Math.floor((e.y - e.r) / c), y1 = Math.floor((e.y + e.r) / c);
+  for (var y = y0; y <= y1; y++) {
+    for (var x = x0; x <= x1; x++) {
+      var k = (x * 73856093) ^ (y * 19349663);
+      var b = this.map.get(k);
+      if (b === undefined) { b = []; this.map.set(k, b); }
+      b.push(e);
+    }
+  }
+};
+SpatialGrid.prototype.query = function (x, y, rad, out, stamp) {
+  out.length = 0;
+  var c = this.cell;
+  var x0 = Math.floor((x - rad) / c), x1 = Math.floor((x + rad) / c);
+  var y0 = Math.floor((y - rad) / c), y1 = Math.floor((y + rad) / c);
+  for (var gy = y0; gy <= y1; gy++) {
+    for (var gx = x0; gx <= x1; gx++) {
+      var b = this.map.get((gx * 73856093) ^ (gy * 19349663));
+      if (b === undefined) continue;
+      for (var i = 0; i < b.length; i++) {
+        var e = b[i];
+        if (e._stamp === stamp) continue;
+        e._stamp = stamp;
+        out.push(e);
+      }
+    }
+  }
+  return out;
+};
+
+</script>

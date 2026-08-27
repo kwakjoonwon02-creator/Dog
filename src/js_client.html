@@ -1,0 +1,212 @@
+<script>
+'use strict';
+/* 브라우저 전용 - 입력 / 화면 비율 / 카메라 (서버에서는 쓰지 않는다) */
+/* --------------------------------------------------------------- 입력 */
+var UIEvents = {};
+
+var Input = {
+  keys: Object.create(null),
+  mx: 0, my: 0,
+  aimX: 0, aimY: 0,
+  moveX: 0, moveY: 0,
+  fire: false, repel: false,
+  mouseDown: false, rightDown: false, touchFire: false,
+  autoFire: false, autoSpin: false,
+  touch: false,
+  padL: { id: -1, ox: 0, oy: 0, x: 0, y: 0, on: false },
+  padR: { id: -1, ox: 0, oy: 0, x: 0, y: 0, on: false },
+  aimAngle: 0, aimDist: 320,
+
+  init: function (stage, screen) {
+    var self = this;
+
+    window.addEventListener('keydown', function (e) {
+      if (e.target && e.target.tagName === 'INPUT') return;
+      if (e.repeat) return;
+      var k = e.code;
+      self.keys[k] = true;
+      if (k === 'KeyE') { self.autoFire = !self.autoFire; UIEvents.onToggle && UIEvents.onToggle(); }
+      if (k === 'KeyC') { self.autoSpin = !self.autoSpin; UIEvents.onToggle && UIEvents.onToggle(); }
+      if (k === 'Space' || k.indexOf('Arrow') === 0) e.preventDefault();
+      if (k.indexOf('Digit') === 0) {
+        var n = +k.slice(5);
+        if (n >= 1 && n <= 8) { UIEvents.onStatKey && UIEvents.onStatKey(n - 1); e.preventDefault(); }
+      }
+      if (k === 'KeyY' || k === 'KeyU' || k === 'KeyI' || k === 'KeyO' ||
+          k === 'KeyH' || k === 'KeyJ' || k === 'KeyK' || k === 'KeyL') {
+        UIEvents.onUpgradeKey && UIEvents.onUpgradeKey('YUIOHJKL'.indexOf(k.slice(3)));
+      }
+    }, { passive: false });
+
+    window.addEventListener('keyup', function (e) { self.keys[e.code] = false; });
+    window.addEventListener('blur', function () {
+      self.keys = Object.create(null);
+      self.mouseDown = self.rightDown = self.touchFire = false;
+    });
+
+    stage.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+    stage.addEventListener('pointerdown', function (e) {
+      screen.measure();
+      if (e.pointerType === 'touch') { self.touch = true; self.onTouchDown(e, screen); }
+      else {
+        self.setMouse(e, screen);
+        if (e.button === 2) self.rightDown = true; else self.mouseDown = true;
+      }
+      if (e.target === stage || e.target.tagName === 'CANVAS') e.preventDefault();
+    }, { passive: false });
+
+    stage.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') self.onTouchMove(e, screen);
+      else self.setMouse(e, screen);
+    }, { passive: true });
+
+    var up = function (e) {
+      if (e.pointerType === 'touch') self.onTouchUp(e);
+      else { if (e.button === 2) self.rightDown = false; else self.mouseDown = false; }
+    };
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+
+    document.addEventListener('touchmove', function (e) {
+      if (e.target && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT')) return;
+      e.preventDefault();
+    }, { passive: false });
+    document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+  },
+
+  setMouse: function (e, screen) {
+    this.mx = e.clientX - screen.rect.left;
+    this.my = e.clientY - screen.rect.top;
+  },
+
+  onTouchDown: function (e, screen) {
+    var x = e.clientX - screen.rect.left, y = e.clientY - screen.rect.top;
+    var pad = (x < screen.w * 0.42) ? this.padL : this.padR;
+    if (pad.id !== -1) return;
+    pad.id = e.pointerId; pad.ox = x; pad.oy = y; pad.x = x; pad.y = y; pad.on = true;
+    if (pad === this.padR) this.touchFire = true;
+    UIEvents.onStick && UIEvents.onStick();
+  },
+
+  onTouchMove: function (e, screen) {
+    var x = e.clientX - screen.rect.left, y = e.clientY - screen.rect.top;
+    if (e.pointerId === this.padL.id) { this.padL.x = x; this.padL.y = y; }
+    else if (e.pointerId === this.padR.id) { this.padR.x = x; this.padR.y = y; }
+    else return;
+    UIEvents.onStick && UIEvents.onStick();
+  },
+
+  onTouchUp: function (e) {
+    if (e.pointerId === this.padL.id) { this.padL.id = -1; this.padL.on = false; this.moveX = this.moveY = 0; }
+    else if (e.pointerId === this.padR.id) { this.padR.id = -1; this.padR.on = false; this.touchFire = false; }
+    else return;
+    UIEvents.onStick && UIEvents.onStick();
+  },
+
+  /** 프레임 시작 시 호출. 큐를 거치지 않고 즉시 반영해 입력 지연을 없앤다. */
+  sample: function (screen, cam) {
+    var k = this.keys;
+    if (this.touch && this.padL.on) {
+      var dx = this.padL.x - this.padL.ox, dy = this.padL.y - this.padL.oy;
+      var d = Math.sqrt(dx * dx + dy * dy), dead = 6, max = 52;
+      if (d < dead) { this.moveX = this.moveY = 0; }
+      else { var m = Math.min(1, (d - dead) / (max - dead)) / d; this.moveX = dx * m; this.moveY = dy * m; }
+    } else {
+      var mx = 0, my = 0;
+      if (k.KeyA || k.ArrowLeft) mx -= 1;
+      if (k.KeyD || k.ArrowRight) mx += 1;
+      if (k.KeyW || k.ArrowUp) my -= 1;
+      if (k.KeyS || k.ArrowDown) my += 1;
+      if (mx && my) { mx *= 0.70710678; my *= 0.70710678; }
+      this.moveX = mx; this.moveY = my;
+    }
+
+    if (this.touch) {
+      if (this.padR.on) {
+        var rx = this.padR.x - this.padR.ox, ry = this.padR.y - this.padR.oy;
+        if (rx * rx + ry * ry > 36) this.aimAngle = Math.atan2(ry, rx);
+      }
+      this.aimX = cam.x + Math.cos(this.aimAngle) * this.aimDist;
+      this.aimY = cam.y + Math.sin(this.aimAngle) * this.aimDist;
+    } else {
+      this.aimX = cam.x + (this.mx - screen.w * 0.5) / cam.scale;
+      this.aimY = cam.y + (this.my - screen.h * 0.5) / cam.scale;
+      this.aimAngle = Math.atan2(this.aimY - cam.y, this.aimX - cam.x);
+    }
+    this.fire = this.mouseDown || this.touchFire || !!k.Space || this.autoFire;
+    this.repel = this.rightDown || !!k.ShiftLeft;
+  }
+};
+
+/* ------------------------------------------------------- 화면 / 비율 */
+var RATIOS = { ipad: 4 / 3, ipadpro: 4.3 / 3, wide: 16 / 10, hd: 16 / 9, fill: 0 };
+
+var Screen = {
+  w: 0, h: 0, dpr: 1, cap: 2, mode: 'ipad',
+  rect: { left: 0, top: 0 },
+  canvas: null, ctx: null, stage: null,
+
+  init: function (canvas, stage) {
+    this.canvas = canvas; this.stage = stage;
+    this.ctx = canvas.getContext('2d', {
+      alpha: false,
+      desynchronized: true,       // 사파리/크롬 저지연 합성 경로
+      powerPreference: 'high-performance'
+    });
+    var self = this, relayout = function () { self.layout(); };
+    window.addEventListener('resize', relayout);
+    window.addEventListener('orientationchange', function () { setTimeout(relayout, 150); });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', relayout);
+    this.layout();
+  },
+
+  layout: function () {
+    var vw = Math.max(1, window.innerWidth), vh = Math.max(1, window.innerHeight);
+    var w = vw, h = vh, target = RATIOS[this.mode] || 0;
+    if (target > 0) {
+      var t = (vw >= vh) ? target : 1 / target;    // 세로 화면이면 비율을 뒤집는다
+      if (vw / vh > t) { h = vh; w = Math.round(vh * t); }
+      else { w = vw; h = Math.round(vw / t); }
+    }
+    this.w = w; this.h = h;
+    this.stage.style.width = w + 'px';
+    this.stage.style.height = h + 'px';
+
+    var dpr = Math.min(window.devicePixelRatio || 1, this.cap);
+    this.dpr = dpr;
+    var cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (this.canvas.width !== cw || this.canvas.height !== ch) {
+      this.canvas.width = cw; this.canvas.height = ch;
+    }
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
+    this.measure();
+  },
+
+  measure: function () {
+    var r = this.stage.getBoundingClientRect();
+    this.rect.left = r.left; this.rect.top = r.top;
+  },
+
+  setMode: function (m) { this.mode = m; this.layout(); },
+  setQuality: function (cap) { this.cap = cap; this.layout(); }
+};
+
+/* --------------------------------------------------------------- 카메라
+   src/Native/Camera.ts :: FOV = (0.55 * fieldFactor) / 1.01^((level-1)/2)
+   diep 클라이언트는 1920x1080 을 기준 해상도로 삼는다. */
+var Cam = {
+  x: 0, y: 0, scale: 1, fov: 0.55,
+  update: function (tx, ty, fieldFactor, level, screen, snap) {
+    this.fov = cameraFOV(fieldFactor, level);
+    this.scale = this.fov * Math.max(screen.w / 1920, screen.h / 1080);
+    if (snap) { this.x = tx; this.y = ty; }
+    else {
+      /* 살짝 따라가되 지연이 느껴지지 않을 만큼 빠르게 */
+      this.x += (tx - this.x) * 0.35;
+      this.y += (ty - this.y) * 0.35;
+    }
+  }
+};
+</script>

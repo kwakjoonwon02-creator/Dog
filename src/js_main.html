@@ -1,0 +1,826 @@
+<script>
+'use strict';
+/* =========================================================================
+   부팅 / 게임 루프 / HUD
+   루프는 프레임마다 입력을 즉시 읽어 그대로 시뮬레이션에 넣는다(큐 없음).
+   보간을 쓰지 않고 최신 상태를 그대로 그리므로 화면 지연이 추가되지 않는다.
+   ========================================================================= */
+
+var Settings = {
+  ratio: 'ipad', quality: 2, grid: true, fps: true, transport: 'auto', bots: 8, wsUrl: '',
+  useTurn: true, turnUrl: '', turnUser: '', turnPass: ''
+};
+
+var Game = {
+  running: false, paused: false, mode: 'multi', wantBots: 8, online: false, reconnects: 0,
+  last: 0, acc: 0, fps: 60, fpsAcc: 0, fpsN: 0, fpsT: 0,
+  dead: false, startedAt: 0,
+  awaitHost: 0            // 새 호스트에 붙기를 기다리는 중 (0 = 아님)
+};
+
+var $ = function (id) { return document.getElementById(id); };
+var el = {};
+
+/* ---------------------------------------------------------------- 부팅 */
+function boot() {
+  el.stage = $('stage');
+  el.canvas = $('game');
+  el.hud = $('hud');
+  el.menu = $('menu');
+  el.dead = $('dead');
+  el.settings = $('settings');
+  el.lbRows = $('lbRows');
+  el.statsPanel = $('statsPanel');
+  el.upgradeTree = $('upgradeTree');
+  el.utRows = $('utRows');
+  el.scoreFill = $('scoreFill');
+  el.scoreText = $('scoreText');
+  el.levelFill = $('levelFill');
+  el.levelText = $('levelText');
+  el.nameTag = $('nameTag');
+  el.minimap = $('minimap');
+  el.perf = $('perf');
+  el.toast = $('toast');
+  el.touchUI = $('touchUI');
+  el.stickL = $('stickL');
+  el.stickR = $('stickR');
+  el.mctx = el.minimap.getContext('2d');
+
+  $('verTag').textContent = '버전 ' + (window.BUILD_VER || '?');
+  loadSettings();
+  Screen.init(el.canvas, el.stage);
+  Screen.setMode(Settings.ratio);
+  Screen.setQuality(Settings.quality);
+  Input.init(el.stage, Screen);
+
+  buildStatPanel();
+  wireMenu();
+  wireSettings();
+  renderHighScores(window.BOOT_SCORES || []);
+
+  UIEvents.onStatKey = function (i) { tryStat(i); };
+  UIEvents.onUpgradeKey = function (i) { tryUpgradeIndex(i); };
+  UIEvents.onToggle = function () { refreshQuickButtons(); };
+  UIEvents.onStick = function () { updateSticks(); };
+  Ws.onDied = function (info) { onOnlineDeath(info); };
+
+  UIEvents.onJoinHost = function () {
+    /* 호스트가 전부 판정한다. 내 로컬 시뮬레이션은 멈추고 그림만 받는다. */
+    Game.awaitHost = 0;
+    for (var k in Net.peers) Net.dropPeer(k);
+    Snap.reset();
+    World.shapes.length = 0; World.projs.length = 0; World.fx.length = 0;
+    Game.online = true;
+    Game.dead = false;
+    toast('호스트에 연결됨 · 판정을 호스트가 맡습니다');
+  };
+
+  UIEvents.onLeaveHost = function () {
+    if (!Game.online) return;
+    /* 내가 새 호스트면 당장 판정할 세계가 있어야 한다 */
+    if (Net.isHost) {
+      Game.online = false;
+      Game.awaitHost = 0;
+      restoreLocalWorld();        // 점수/레벨/탱크는 그대로 두고 세계만 복구
+      toast('호스트가 나갔습니다 · 내가 이어받습니다');
+      return;
+    }
+    /* 남이 새 호스트다. 여기서 세계를 새로 만들면 도형이 전부 다른 자리에 생기고,
+       1~2초 뒤 새 호스트에 붙는 순간 그게 통째로 또 바뀐다. 화면이 두 번 순간이동한다.
+       그래서 붙을 때까지는 마지막 화면을 그대로 두고 내 탱크만 움직이게 한다. */
+    Game.awaitHost = performance.now();
+    toast('호스트가 나갔습니다 · 다음 사람에게 붙는 중…');
+  };
+
+  UIEvents.onVersionMismatch = function (theirs) {
+    toast('상대는 다른 버전(' + theirs + ')입니다 · 캐시를 지우고 새로고침하세요');
+  };
+
+  UIEvents.onHostChanged = function (who) {
+    if (!Net.active) return;
+    if (who === Net.id) toast('내가 새 호스트입니다');
+  };
+
+  UIEvents.onHost = function (on) {
+    if (on) toast('내가 호스트입니다 · 판정을 맡습니다');
+  };
+
+  UIEvents.onRtc = function () {
+    if (Rtc.open) toast('브라우저 직통 연결 ' + Rtc.open + '명 (' + Math.round(Rtc.bestRtt) + 'ms)');
+  };
+  UIEvents.onTransport = function (report) {
+    if (report) toast('전송 방식 측정 · ' + report + ' → ' + Net.transportName);
+  };
+  UIEvents.onBecameHost = function () {
+    if (Game.wantBots) { World.ensureBots(Game.wantBots); toast('호스트가 되었습니다'); }
+  };
+
+  requestAnimationFrame(loop);
+}
+
+/* ------------------------------------------------------------ 설정 저장 */
+function loadSettings() {
+  try {
+    var raw = localStorage.getItem('diepArena.settings');
+    if (raw) {
+      var s = JSON.parse(raw);
+      for (var k in s) if (Settings.hasOwnProperty(k)) Settings[k] = s[k];
+    }
+    var n = localStorage.getItem('diepArena.name');
+    if (n) $('nameInput').value = n;
+  } catch (e) { /* 무시 */ }
+}
+function saveSettings() {
+  try { localStorage.setItem('diepArena.settings', JSON.stringify(Settings)); } catch (e) { }
+}
+
+/* ------------------------------------------------------------ 메뉴 */
+function wireMenu() {
+  $('ratioSel').value = Settings.ratio;
+  $('qualSel').value = String(Settings.quality);
+  $('botSel').value = String(Settings.bots);
+  $('ratioSel').onchange = function () { Settings.ratio = this.value; Screen.setMode(this.value); saveSettings(); };
+  $('qualSel').onchange = function () { Settings.quality = +this.value; Screen.setQuality(+this.value); saveSettings(); };
+  $('botSel').onchange = function () { Settings.bots = +this.value; saveSettings(); };
+
+  $('wsInput').value = Settings.wsUrl || defaultWsUrl();
+  $('wsInput').onchange = function () { Settings.wsUrl = this.value.trim(); saveSettings(); };
+  $('liveBtn').onclick = function () { startOnline(); };
+  $('playBtn').onclick = function () { startGame('multi'); };
+  $('soloBtn').onclick = function () { startGame('single'); };
+  $('againBtn').onclick = function () {
+    el.dead.classList.add('hidden');
+    if (Game.online) { Game.dead = false; Game.startedAt = performance.now(); Ws.sendRespawn(); }
+    else startGame(Game.mode);
+  };
+  $('menuBtn').onclick = showMenu;
+
+  $('btnAutoFire').onclick = function () { Input.autoFire = !Input.autoFire; refreshQuickButtons(); };
+  $('btnAutoSpin').onclick = function () { Input.autoSpin = !Input.autoSpin; refreshQuickButtons(); };
+  $('btnFull').onclick = toggleFullscreen;
+  $('btnMenu').onclick = function () { el.settings.classList.remove('hidden'); };
+
+  refreshRoomInfo();
+}
+
+/** 이 페이지를 서버가 직접 주고 있다면 같은 호스트로 붙는다 */
+function defaultWsUrl() {
+  var h = location.host;
+  if (!h || location.protocol === 'file:' || /googleusercontent|script\.google/.test(h)) return '';
+  return (location.protocol === 'https:' ? 'wss://' : 'ws://') + h;
+}
+
+/* ------------------------------------------------------- 실시간 서버 */
+function startOnline() {
+  var name = ($('nameInput').value || '').trim().slice(0, 16) || 'unnamed';
+  var url = ($('wsInput').value || '').trim() || defaultWsUrl();
+  if (!url) { toast('서버 주소를 입력하세요 (wss://...)'); return; }
+  Settings.wsUrl = url;
+  try { localStorage.setItem('diepArena.name', name); } catch (e) { }
+  saveSettings();
+
+  Net.leave();
+  $('roomStatus').textContent = '서버에 연결하는 중…';
+
+  Ws.onDied = function (info) { onOnlineDeath(info); };
+  Ws.onClose = function () {
+    /* Cloud Run 은 요청 타임아웃(최대 60분)에 걸려 끊어진다. 자동으로 다시 붙는다. */
+    if (!Game.online) return;
+    if (Game.reconnects >= 6) {
+      toast('서버 연결이 끊어졌습니다');
+      Game.online = false; Game.running = false;
+      showMenu();
+      return;
+    }
+    Game.reconnects++;
+    toast('연결이 끊어져 다시 붙는 중… (' + Game.reconnects + ')');
+    setTimeout(function () {
+      if (!Game.online) return;
+      Ws.connect(url, name, function (okAgain) {
+        if (okAgain) { Game.reconnects = 0; Snap.reset(); toast('다시 연결되었습니다'); }
+      });
+    }, Math.min(8000, 700 * Game.reconnects));
+  };
+  Game.reconnects = 0;
+  Ws.connect(url, name, function (okConn, err) {
+    if (!okConn) {
+      $('roomStatus').classList.add('off');
+      $('roomStatus').innerHTML = '실시간 서버 <b>연결 실패</b> — ' + escapeHtml(err || '') +
+        '<br>방화벽에 막혔다면 아래 공용 방을 쓰세요';
+      return;
+    }
+    beginOnline(name);
+  });
+}
+
+function beginOnline(name) {
+  el.menu.classList.add('hidden');
+  el.dead.classList.add('hidden');
+  el.hud.classList.remove('hidden');
+  el.perf.style.display = Settings.fps ? '' : 'none';
+
+  Snap.reset();
+  World.tanks.length = World.shapes.length = World.projs.length = World.fx.length = 0;
+  var p = World.createTank(name, false);
+  p.isPlayer = true; p.color = COLOR.Tank; p.team = 1;
+  World.player = p;
+
+  Game.online = true;
+  Game.mode = 'live';
+  Game.dead = false;
+  Game.running = true;
+  Game.startedAt = performance.now();
+  Game.last = performance.now();
+  Cam.update(p.x, p.y, p.def.ff, p.level, Screen, true);
+  buildUpgradeTree();
+  refreshQuickButtons();
+  el.nameTag.textContent = name;
+  toast('실시간 서버 접속됨');
+}
+
+function onOnlineDeath(info) {
+  if (Game.dead) return;
+  Game.dead = true;
+  /* 내 탱크도 실제로 죽여야 한다. 예전에는 사망 화면만 띄우고 탱크는 살아 있어서,
+     죽은 자리에 그대로 남아 계속 조종됐고(예측이 멈추지 않는다) 부활할 때
+     호스트가 잡아준 자리로 화면이 튀었다. */
+  var me = World.player;
+  if (me) { me.alive = false; me.dying = 1; me.health = 0; me.firing = false; }
+  var secs = ((performance.now() - Game.startedAt) / 1000) | 0;
+  $('deadStats').innerHTML =
+    '<div><b>' + (info.score | 0).toLocaleString() + '</b> Score</div>' +
+    '<div>Lv ' + info.level + '</div>' +
+    '<div>' + info.kills + ' kills &middot; ' + ((secs / 60) | 0) + 'm ' + (secs % 60) + 's</div>' +
+    (info.killer ? '<div style="opacity:.6">killed by ' + escapeHtml(info.killer) + '</div>' : '');
+  el.dead.classList.remove('hidden');
+}
+
+/** 호스트를 잃었을 때 - 내 탱크는 살려두고 주변 세계만 되살린다 */
+/* 새 호스트에 붙기를 기다리는 중. 붙으면 onJoinHost 가 풀어주고,
+   너무 오래 걸리면 혼자 굴리는 세계로 돌아간다. */
+var HOST_WAIT_MS = 6000;   // Apps Script 시그널링이 느려도 붙을 만한 시간
+
+function checkAwaitHost(now) {
+  /* 그 사이 내가 호스트가 됐으면 당장 판정할 세계가 필요하다 */
+  if (Net.isHost) {
+    Game.awaitHost = 0; Game.online = false;
+    restoreLocalWorld();
+    toast('내가 이어받습니다');
+    return;
+  }
+  if (now - Game.awaitHost < HOST_WAIT_MS) return;
+  Game.awaitHost = 0; Game.online = false;
+  restoreLocalWorld();
+  toast('새 호스트에 못 붙었습니다 · 혼자 이어서 합니다');
+}
+
+function restoreLocalWorld() {
+  var p = World.player;
+  Snap.reset();
+  World.tanks.length = World.shapes.length = World.projs.length = World.fx.length = 0;
+  if (p) { p.alive = true; p.dying = 0; World.tanks.push(p); }
+  World.seed = 0;
+  World.reseedShapes((Math.random() * 0x7FFFFFFF) | 0);
+  if (Net.isHost && Game.wantBots) World.ensureBots(Game.wantBots);
+}
+
+/** 내 탱크만 로컬에서 미리 움직인다 (발사/충돌은 서버가 판정) */
+function predictSelf(dt) {
+  var t = World.player;
+  if (!t || !t.alive) return;
+  var kt = dt * TPS;
+  t.mvx = Input.moveX; t.mvy = Input.moveY;
+  t.aimX = Input.aimX; t.aimY = Input.aimY;
+  t.firing = Input.fire;
+  t.autoSpin = Input.autoSpin;
+  if (t.autoSpin) { t.spinAngle += 0.11 * kt; t.angle = t.spinAngle; }
+  else t.angle = Math.atan2(t.aimY - t.y, t.aimX - t.x);
+
+  t.vx += t.mvx * t.movementSpeed * kt;
+  t.vy += t.mvy * t.movementSpeed * kt;
+  t.px = t.x; t.py = t.y;
+  t.x += t.vx * kt; t.y += t.vy * kt;
+  var fr = Math.pow(FRICTION, kt);
+  t.vx *= fr; t.vy *= fr;
+
+  if (t.corrT > 0) {
+    var f = Math.min(1, dt / t.corrT);
+    t.x += t.corrX * f; t.y += t.corrY * f;
+    t.corrX -= t.corrX * f; t.corrY -= t.corrY * f;
+    t.corrT -= dt;
+  }
+  var h = World.half;
+  t.x = clamp(t.x, -h, h); t.y = clamp(t.y, -h, h);
+}
+
+function showMenu() {
+  el.dead.classList.add('hidden');
+  el.hud.classList.add('hidden');
+  el.menu.classList.remove('hidden');
+  Game.running = false;
+  Game.online = false;
+  Ws.close();
+  Net.leave();
+  refreshRoomInfo();
+}
+
+/** 메뉴에 공용 방 접속 인원을 보여준다 (접속 전 1회만 조회) */
+function refreshRoomInfo() {
+  var box = $('roomStatus');
+  var t = Net.transport || pickTransport(Settings.transport === 'auto' ? null : Settings.transport);
+  if (!t || !t.call) { box.textContent = '공용 방'; return; }
+  if (t === LocalTransport) {
+    box.classList.remove('off');
+    box.innerHTML = '공용 방 · <b>이 브라우저 안에서만</b> (Apps Script 로 배포하면 전체 공개)';
+    return;
+  }
+  box.textContent = '공용 방 확인 중…';
+  t.call('getRoomInfo', null, function (info) {
+    if (!info) { box.classList.add('off'); box.textContent = '공용 방 · 연결 확인 실패'; return; }
+    box.classList.remove('off');
+    box.innerHTML = '공용 방 · 지금 <b>' + (info.n | 0) + '명</b> 접속 중 (최대 ' + (info.max || 16) + '명)';
+  }, function () {
+    box.classList.add('off');
+    box.innerHTML = '공용 방 · <b>연결 실패</b> — 혼자 연습하기로 진행할 수 있습니다';
+  });
+}
+
+function wireSettings() {
+  var r2 = $('ratioSel2'), q2 = $('qualSel2');
+  r2.innerHTML = $('ratioSel').innerHTML; r2.value = Settings.ratio;
+  q2.innerHTML = $('qualSel').innerHTML; q2.value = String(Settings.quality);
+  r2.onchange = function () { Settings.ratio = this.value; Screen.setMode(this.value); $('ratioSel').value = this.value; saveSettings(); };
+  q2.onchange = function () { Settings.quality = +this.value; Screen.setQuality(+this.value); $('qualSel').value = this.value; saveSettings(); };
+  $('gridSel').value = Settings.grid ? '1' : '0';
+  $('fpsSel').value = Settings.fps ? '1' : '0';
+  $('gridSel').onchange = function () { Settings.grid = this.value === '1'; saveSettings(); };
+  $('transSel').value = Settings.transport;
+  $('transSel').onchange = function () {
+    Settings.transport = this.value; saveSettings();
+    if (Net.active) toast('다음 접속부터 적용됩니다');
+  };
+  $('fpsSel').onchange = function () { Settings.fps = this.value === '1'; el.perf.style.display = Settings.fps ? '' : 'none'; saveSettings(); };
+  $('closeSet').onclick = function () { el.settings.classList.add('hidden'); };
+  var turnFields = [['turnUrl', 'turnUrlIn'], ['turnUser', 'turnUserIn'], ['turnPass', 'turnPassIn']];
+  turnFields.forEach(function (f) {
+    var node = $(f[1]);
+    node.value = Settings[f[0]] || '';
+    node.onchange = function () { Settings[f[0]] = this.value.trim(); saveSettings(); };
+  });
+  $('turnSel').value = Settings.useTurn ? '1' : '0';
+  $('turnSel').onchange = function () { Settings.useTurn = this.value === '1'; saveSettings(); };
+
+  $('netTestBtn').onclick = function () {
+    var box = $('diagOut');
+    box.classList.remove('hidden');
+    $('copyDiagBtn').classList.remove('hidden');
+    clearInterval(diagTimer);
+    box.textContent = '점검 중… (최대 9초)';
+    Rtc.selfTest(function (text) {
+      box.textContent = text + '\n\n버전 ' + (window.BUILD_VER || '?');
+    });
+  };
+
+  var EXPOSE_LABEL = '로컬 주소 공개 (같은 와이파이인데 안 붙을 때)';
+  $('exposeBtn').onclick = function () {
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '권한 요청 중…';
+    Rtc.exposeLocalIp(function (ok, why) {
+      btn.disabled = false;
+      if (ok) {
+        btn.textContent = '로컬 주소 공개됨 · 다시 연결하는 중';
+        toast('로컬 주소를 공개했습니다 · 상대 기기에서도 눌러주세요');
+      } else {
+        btn.textContent = EXPOSE_LABEL;
+        toast('실패: ' + why);
+      }
+    });
+  };
+  /* 지난 번에 허용해 뒀으면 다시 물어볼 필요가 없다 */
+  Rtc.checkLocalIp(function (ok) {
+    if (ok) $('exposeBtn').textContent = '로컬 주소 공개됨 (지난 번 허용)';
+  });
+
+  $('copyDiagBtn').onclick = function () {
+    var text = $('diagOut').textContent;
+    var done = function () { toast('복사했습니다'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+    } else fallbackCopy(text, done);
+  };
+
+  $('diagBtn').onclick = function () {
+    var box = $('diagOut');
+    box.classList.remove('hidden');
+    $('copyDiagBtn').classList.remove('hidden');
+    box.textContent = Rtc.report();
+    clearInterval(diagTimer);
+    diagTimer = setInterval(function () {
+      if (box.classList.contains('hidden') || el.settings.classList.contains('hidden')) {
+        clearInterval(diagTimer); return;
+      }
+      box.textContent = Rtc.report();
+    }, 1000);
+  };
+}
+
+function toggleFullscreen() {
+  var d = document, e = d.documentElement;
+  if (!d.fullscreenElement && !d.webkitFullscreenElement) {
+    (e.requestFullscreen || e.webkitRequestFullscreen || function () { }).call(e);
+  } else {
+    (d.exitFullscreen || d.webkitExitFullscreen || function () { }).call(d);
+  }
+}
+
+/* ------------------------------------------------------------ 게임 시작 */
+function startGame(mode) {
+  Game.mode = mode || 'multi';
+  var name = ($('nameInput').value || '').trim().slice(0, 16) || 'unnamed';
+  try { localStorage.setItem('diepArena.name', name); } catch (e) { }
+
+  el.menu.classList.add('hidden');
+  el.dead.classList.add('hidden');
+  el.hud.classList.remove('hidden');
+  el.perf.style.display = Settings.fps ? '' : 'none';
+  Game.dead = false;
+  Game.startedAt = performance.now();
+  Game.wantBots = Settings.bots;
+
+  if (Game.mode === 'multi') {
+    Net.leave();
+    Net.onError = function (m) {
+      /* 서버에 못 닿으면 혼자라도 놀 수 있게 봇을 채운다 */
+      if (Net.errors === 4) {
+        toast('공용 방에 연결하지 못했습니다 · 혼자 진행합니다');
+        if (Settings.bots) World.ensureBots(Settings.bots);
+      }
+    };
+    Net.join(PUBLIC_ROOM, name,
+      { bots: Settings.bots, transport: Settings.transport === 'auto' ? null : Settings.transport },
+      function (seed) {
+        /* 탱크는 그대로 두고 도형 배치만 방 시드에 맞춘다 */
+        World.reseedShapes(seed);
+        if (Net.isHost && Settings.bots) World.ensureBots(Settings.bots);
+        toast('공용 방 입장 · ' + Net.peerCount + '명' + (Net.isHost ? ' (호스트)' : ''));
+      });
+    /* 시드를 기다리지 않고 바로 플레이 시작 - 호스트가 아니어도 봇은 곧 정리된다 */
+    beginWorld(name, 1, 0);
+  } else {
+    Net.leave();
+    beginWorld(name, (Math.random() * 0x7FFFFFFF) | 0, Settings.bots);
+  }
+}
+
+function beginWorld(name, seed, bots) {
+  World.init({ name: name, seed: seed, bots: bots, shapeCount: TUNE.shapeCount });
+  var p = World.player;
+  Cam.update(p.x, p.y, p.def.ff, p.level, Screen, true);
+  Game.running = true;
+  Game.last = performance.now();
+  Game.acc = 0;
+  buildUpgradeTree();
+  refreshQuickButtons();
+  el.nameTag.textContent = name;
+}
+
+/* ------------------------------------------------------------ 루프 */
+function loop(now) {
+  requestAnimationFrame(loop);
+  var dt = (now - Game.last) / 1000;
+  Game.last = now;
+  if (dt > TUNE.maxFrame) dt = TUNE.maxFrame;
+  if (dt < 0) dt = 0;
+
+  if (Game.running && Game.online) {
+    Input.sample(Screen, Cam);
+    predictSelf(dt);
+    Ws.update(dt);
+    Net.update(dt);        // 방 유지 - 호스트가 바뀌면 알아야 한다
+    Rtc.update(dt);        // 역할 전환 / 재연결
+    if (Game.awaitHost) checkAwaitHost(now);
+    Snap.interpolate(now);
+    var op = World.player;
+    if (op) Cam.update(op.x, op.y, op.def.ff, op.level, Screen, false);
+    Render.frame(Screen, Cam, World);
+    hud(now, dt);
+  } else if (Game.running) {
+    var p = World.player;
+    Input.sample(Screen, Cam);
+
+    if (p && p.alive && !p.dying) {
+      p.mvx = Input.moveX; p.mvy = Input.moveY;
+      p.aimX = Input.aimX; p.aimY = Input.aimY;
+      p.firing = Input.fire;
+      p.repel = Input.repel;
+      p.autoSpin = Input.autoSpin;
+    }
+
+    /* 호스트면 손님들의 입력을 시뮬레이션 직전에 반영한다 */
+    if (Host.active) Host.applyInputs();
+
+    /* 고정 스텝으로 쪼개되 보간은 하지 않는다(지연 최소화) */
+    var left = dt, guard = 0;
+    while (left > 0.0000001 && guard++ < 6) {
+      var s = Math.min(left, TUNE.substep);
+      World.step(s);
+      left -= s;
+    }
+
+    /* 호스트면 결과를 손님들에게 뿌린다 (원본과 같은 25Hz) */
+    if (Host.active) Host.broadcast(dt);
+
+    Net.update(dt);
+    Rtc.update(dt);
+
+    if (p) {
+      var alive = p.alive && !p.dying;
+      Cam.update(alive ? p.x : Cam.x, alive ? p.y : Cam.y, p.def.ff, p.level, Screen, false);
+      if (!p.alive && !Game.dead) onPlayerDead(p);
+    }
+
+    Render.frame(Screen, Cam, World);
+    hud(now, dt);
+    drainEvents();
+  }
+
+  /* FPS */
+  Game.fpsAcc += dt; Game.fpsN++;
+  if (Game.fpsAcc >= 0.5) {
+    Game.fps = Game.fpsN / Game.fpsAcc;
+    Game.fpsAcc = 0; Game.fpsN = 0;
+  }
+}
+
+/* ------------------------------------------------------------ 사망 */
+function onPlayerDead(p) {
+  Game.dead = true;
+  if (Net.active) Net.sendDeath(p.killer && p.killer.isRemote ? p.killer.netId : '');
+  var secs = ((performance.now() - Game.startedAt) / 1000) | 0;
+  $('deadStats').innerHTML =
+    '<div><b>' + (p.scoreVal | 0).toLocaleString() + '</b> Score</div>' +
+    '<div>Lv ' + p.level + ' &middot; ' + p.def.n + '</div>' +
+    '<div>' + p.kills + ' kills &middot; ' + ((secs / 60) | 0) + 'm ' + (secs % 60) + 's</div>' +
+    (p.killer ? '<div style="opacity:.6">killed by ' + escapeHtml(p.killer.name) + '</div>' : '');
+  el.dead.classList.remove('hidden');
+
+  var t = Net.transport || pickTransport();
+  if (t.call) {
+    t.call('submitScore', { name: p.name, score: p.scoreVal | 0, level: p.level, tank: p.def.n },
+           function (list) { renderHighScores(list || []); });
+  }
+}
+
+/* ------------------------------------------------------------ HUD */
+var diagTimer = 0;
+
+/** clipboard API 가 막힌 환경(오래된 사파리 등)용 */
+function fallbackCopy(text, done) {
+  var ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); done(); } catch (e) { toast('복사가 안 됩니다 · 길게 눌러 선택하세요'); }
+  document.body.removeChild(ta);
+}
+var hudT = 0;
+function hud(now, dt) {
+  var p = World.player;
+  if (!p) return;
+
+  /* 점수 / 레벨 바 */
+  var cur = levelToScore(p.level), next = levelToScore(p.level + 1);
+  var prog = p.level >= MAX_PLAYER_LEVEL ? 1 : clamp((p.scoreVal - cur) / Math.max(1, next - cur), 0, 1);
+  el.levelFill.style.width = (prog * 100).toFixed(1) + '%';
+  el.levelText.textContent = 'Lv ' + p.level + ' ' + p.def.n;
+
+  var leader = 1;
+  for (var i = 0; i < World.tanks.length; i++) if (World.tanks[i].scoreVal > leader) leader = World.tanks[i].scoreVal;
+  el.scoreFill.style.width = (clamp(p.scoreVal / leader, 0, 1) * 100).toFixed(1) + '%';
+  el.scoreText.textContent = 'Score: ' + (p.scoreVal | 0).toLocaleString();
+
+  updateStatPanel(p);
+
+  /* 무거운 것들은 초당 10회만 */
+  hudT += dt;
+  if (hudT >= 0.1) {
+    hudT = 0;
+    updateLeaderboard(p);
+    Render.minimap(el.mctx, World, el.minimap.width, Game.online ? Ws : null);
+    if (Settings.fps) {
+      var txt = Math.round(Game.fps) + ' FPS';
+      if (Game.online) txt += ' · ' + Ws.ping + 'ms · ' + Ws.kbps + 'KB/s';
+      else if (Net.active) {
+        var rs = Rtc.status();
+        if (Host.active) rs = '호스트 · 손님 ' + Object.keys(Host.clients).length + '명';
+        else if (Ws.viaRtc) rs = '직통(호스트) ' + Ws.ping + 'ms';
+        txt += rs ? (' · ' + rs + ' · ' + Net.peerCount + '명')
+                  : (' · ' + Math.round(Net.rtt) + 'ms · ' + Net.peerCount + '명' + (Net.isHost ? ' (호스트)' : ''));
+      }
+      el.perf.textContent = txt;
+    }
+    if (upgradeTreeDirty(p)) buildUpgradeTree();
+  }
+  updateSticks();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+}
+
+/* ------------------------------------------------------- 순위표 */
+var lbRowPool = [];
+function updateLeaderboard(me) {
+  var list;
+  if (Game.online) {
+    list = [];
+    for (var key in Ws.roster) {
+      var r = Ws.roster[key];
+      if (r.id === Ws.myEnt) continue;          // 내 줄은 아래에서 따로 넣는다
+      list.push({ name: r.name, scoreVal: r.score, color: COLOR.EnemyTank });
+    }
+    if (me) list.push({ name: me.name, scoreVal: me.scoreVal, color: COLOR.Tank, isMe: true });
+  } else {
+    list = World.tanks.filter(function (t) { return t.alive && !t.dying; });
+  }
+  list.sort(function (a, b) { return b.scoreVal - a.scoreVal; });
+  var n = Math.min(10, list.length);
+  var top = list.length ? Math.max(1, list[0].scoreVal) : 1;
+
+  while (lbRowPool.length < n) {
+    var d = document.createElement('div');
+    d.className = 'lb-row';
+    d.innerHTML = '<i></i><span></span>';
+    el.lbRows.appendChild(d);
+    lbRowPool.push(d);
+  }
+  for (var i = 0; i < lbRowPool.length; i++) {
+    var row = lbRowPool[i];
+    if (i >= n) { row.style.display = 'none'; continue; }
+    row.style.display = '';
+    var t = list[i];
+    row.firstChild.style.width = (clamp(t.scoreVal / top, 0.02, 1) * 100).toFixed(1) + '%';
+    row.firstChild.style.background = (t === me || t.isMe) ? COLOR.ScoreboardBar : t.color;
+    row.lastChild.textContent = (t.scoreVal | 0).toLocaleString() + '  ' + t.name;
+  }
+}
+
+/* ------------------------------------------------- 스탯 업그레이드 */
+var statEls = [];
+function buildStatPanel() {
+  el.statsPanel.innerHTML = '';
+  statEls.length = 0;
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var d = document.createElement('div');
+    d.className = 'stat';
+    d.innerHTML = '<i></i><b></b><u></u>';
+    (function (idx) { d.onclick = function () { tryStat(idx); }; })(i);
+    el.statsPanel.appendChild(d);
+    statEls.push(d);
+  }
+}
+
+/* diep 은 아래에서 위로 Health Regen -> Movement Speed 순서로 보여준다 */
+var STAT_UI_ORDER = [S_REGEN, S_HP, S_BODY, S_BSPEED, S_PEN, S_DMG, S_RELOAD, S_SPEED];
+var STAT_COLORS = ['#89FF69', '#FF7979', '#FF80D2', '#8A6EFF',
+                   '#8ABEFF', '#F177DD', '#7DE3E3', '#FFE869'];
+
+function tryStat(uiIndex) {
+  var p = World.player;
+  if (!p || !p.alive) return;
+  var s = STAT_UI_ORDER[uiIndex];
+  if (Game.online) { if (p.statsAvailable > 0 && p.stat[s] < MAX_STAT) Ws.sendStat(s); return; }
+  upgradeStat(p, s);
+}
+
+function updateStatPanel(p) {
+  var names = p.def.st || STAT_NAMES;
+  var show = p.statsAvailable > 0;
+  el.statsPanel.classList.toggle('dim', !show);
+  for (var i = 0; i < STAT_COUNT; i++) {
+    var s = STAT_UI_ORDER[i], d = statEls[i];
+    var lv = p.stat[s];
+    if (d._lv !== lv || d._n !== names[s] || d._av !== show) {
+      d._lv = lv; d._n = names[s]; d._av = show;
+      d.firstChild.style.width = (lv / MAX_STAT * 100) + '%';
+      d.firstChild.style.background = STAT_COLORS[i];
+      d.children[1].textContent = '[' + (i + 1) + '] ' + names[s];
+      d.children[2].textContent = lv + '/' + MAX_STAT;
+      d.classList.toggle('full', lv >= MAX_STAT);
+    }
+  }
+}
+
+/* --------------------------------------------------- 탱크 진화 트리 */
+var utState = '';
+function upgradeTreeDirty(p) {
+  var ups = availableUpgrades(p);
+  var key = p.def.id + ':' + ups.map(function (d) { return d.id; }).join(',');
+  return key !== utState;
+}
+
+function buildUpgradeTree() {
+  var p = World.player;
+  if (!p) return;
+  var ups = availableUpgrades(p);
+  utState = p.def.id + ':' + ups.map(function (d) { return d.id; }).join(',');
+  el.utRows.innerHTML = '';
+  el.upgradeTree.classList.toggle('hidden', ups.length === 0);
+  if (!ups.length) return;
+
+  var keys = 'YUIOHJKL';
+  for (var i = 0; i < ups.length; i++) {
+    var d = ups[i];
+    var btn = document.createElement('div');
+    btn.className = 'ut';
+    btn.style.background = COLOR.Tank;
+    var cv = document.createElement('canvas');
+    cv.width = 132; cv.height = 100;
+    btn.appendChild(cv);
+    var sp = document.createElement('span');
+    sp.textContent = (i < keys.length ? '[' + keys[i] + '] ' : '') + d.n;
+    btn.appendChild(sp);
+    (function (id) {
+      btn.onclick = function () {
+        if (Game.online) Ws.sendTank(id); else upgradeTank(World.player, id);
+        buildUpgradeTree();
+      };
+    })(d.id);
+    el.utRows.appendChild(btn);
+    Render.preview(cv.getContext('2d'), d, cv.width, cv.height, COLOR.Tank);
+  }
+}
+
+function tryUpgradeIndex(i) {
+  var p = World.player;
+  if (!p || !p.alive) return;
+  var ups = availableUpgrades(p);
+  if (i >= 0 && i < ups.length) {
+    if (Game.online) Ws.sendTank(ups[i].id);
+    else upgradeTank(p, ups[i].id);
+    buildUpgradeTree();
+  }
+}
+
+/* ------------------------------------------------------ 터치 스틱 */
+function updateSticks() {
+  if (!Input.touch) { el.touchUI.classList.add('hidden'); return; }
+  el.touchUI.classList.remove('hidden');
+  stick(el.stickL, Input.padL);
+  stick(el.stickR, Input.padR);
+}
+function stick(node, pad) {
+  if (!pad.on) { node.classList.remove('on'); return; }
+  node.classList.add('on');
+  node.style.left = pad.ox + 'px';
+  node.style.top = pad.oy + 'px';
+  var dx = pad.x - pad.ox, dy = pad.y - pad.oy;
+  var d = Math.sqrt(dx * dx + dy * dy), max = 40;
+  if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+  node.firstChild.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+}
+
+function refreshQuickButtons() {
+  $('btnAutoFire').classList.toggle('act', Input.autoFire);
+  $('btnAutoSpin').classList.toggle('act', Input.autoSpin);
+}
+
+/* ------------------------------------------------------ 알림 / 기타 */
+var toastT = 0;
+function toast(msg) {
+  el.toast.textContent = msg;
+  el.toast.classList.add('on');
+  clearTimeout(toastT);
+  toastT = setTimeout(function () { el.toast.classList.remove('on'); }, 2200);
+}
+
+function drainEvents() {
+  var ev = World.events;
+  for (var i = 0; i < ev.length; i++) {
+    var e = ev[i];
+    if (e.k === 'kill') toast('You killed ' + e.v);
+    else if (e.k === 'tank') toast(e.v);
+  }
+  ev.length = 0;
+}
+
+function renderHighScores(list) {
+  var box = $('hsBox');
+  if (!list || !list.length) { box.innerHTML = ''; return; }
+  var h = '<div style="opacity:.5;margin-bottom:4px">최고 점수</div>';
+  for (var i = 0; i < Math.min(5, list.length); i++) {
+    h += '<div><span>' + (i + 1) + '. ' + escapeHtml(list[i].name) + '</span><span>' +
+         (list[i].score | 0).toLocaleString() + '</span></div>';
+  }
+  box.innerHTML = h;
+}
+
+TUNE.maxFrame = 1 / 12;
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
+</script>

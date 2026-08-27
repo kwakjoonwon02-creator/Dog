@@ -1,0 +1,178 @@
+<script>
+// ===========================================================================
+// ABCxFF/diepcustom (AGPL-3.0) 에서 추출한 게임 데이터
+//   https://github.com/ABCxFF/diepcustom
+// tools/gen_data.py 가 생성 - 직접 수정하지 말 것
+// ===========================================================================
+'use strict';
+
+/* src/Const/Enums.ts :: ColorsHexCode */
+var COLOR = {
+  Border: '#555555',
+  Barrel: '#999999',
+  Tank: '#00B2E1',
+  TeamBlue: '#00B2E1',
+  TeamRed: '#F14E54',
+  TeamPurple: '#BF7FF5',
+  TeamGreen: '#00E16E',
+  Shiny: '#8AFF69',
+  EnemySquare: '#FFE869',
+  EnemyTriangle: '#FC7677',
+  EnemyPentagon: '#768DFC',
+  EnemyCrasher: '#F177DD',
+  Neutral: '#FFE869',
+  ScoreboardBar: '#43FF91',
+  Box: '#BBBBBB',
+  EnemyTank: '#F14E54',
+  NecromancerSquare: '#FCC376',
+  Fallen: '#C0C0C0'
+};
+
+/* src/config.ts */
+var MAX_PLAYER_LEVEL = 45;   // config.ts :: maxPlayerLevel
+var TPS = 25;                // config.ts :: tps (1000 / mspt, mspt = 40)
+var SHINY_CHANCE = 1 / 1000000;  // config.ts :: shinyChance
+
+/* src/Native/Arena.ts :: updateBounds(22300, 22300) - 원점 중심 */
+var ARENA_SIZE = 22300;
+
+/* src/Misc/ShapeManager.ts :: wantedShapes */
+var WANTED_SHAPES = 1000;
+
+/* src/Const/Enums.ts :: Stat enum 순서 */
+var STAT_NAMES = ['Movement Speed','Reload','Bullet Damage','Bullet Penetration',
+                 'Bullet Speed','Body Damage','Max Health','Health Regen'];
+
+/* src/Const/Enums.ts :: levelToScoreTable */
+var levelToScoreTable = (function () {
+  var t = new Array(MAX_PLAYER_LEVEL).fill(0);
+  for (var i = 1; i < MAX_PLAYER_LEVEL; ++i) {
+    t[i] = t[i - 1] + (40 / 9 * Math.pow(1.06, i - 1) * Math.min(31, i));
+  }
+  return t;
+})();
+function levelToScore(level) {
+  if (level >= MAX_PLAYER_LEVEL) return levelToScoreTable[MAX_PLAYER_LEVEL - 1];
+  if (level <= 0) return 0;
+  return levelToScoreTable[level - 1];
+}
+/* src/Native/Camera.ts :: ClientCamera.calculateStatCount */
+function calculateStatCount(level) {
+  if (level <= 0) return 0;
+  if (level <= 28) return level - 1;
+  return Math.floor(level / 3) + 18;
+}
+/* src/Native/Camera.ts :: setFieldFactor */
+function cameraFOV(fieldFactor, level) {
+  return (0.55 * fieldFactor) / Math.pow(1.01, (level - 1) / 2);
+}
+
+/* src/Entity/Shape/*.ts - health / size / sides / damagePerTick / scoreReward
+   absorbtionFactor / pushFactor / BASE_ROTATION,ORBIT,VELOCITY               */
+var SQRT1_2 = Math.SQRT1_2;
+var SHAPES = {
+  square:        {name:'Square',        hp:10,   size:55*SQRT1_2,  sides:4, dmg:2, score:10,   absorb:1,    push:8,  rot:0.01,  orbit:0.005,  vel:1,   color:'EnemySquare'},
+  triangle:      {name:'Triangle',      hp:30,   size:55*SQRT1_2,  sides:3, dmg:2, score:25,   absorb:1,    push:8,  rot:0.01,  orbit:0.005,  vel:1,   color:'EnemyTriangle'},
+  pentagon:      {name:'Pentagon',      hp:100,  size:75*SQRT1_2,  sides:5, dmg:3, score:130,  absorb:0.5,  push:11, rot:0.005, orbit:0.0025, vel:0.5, color:'EnemyPentagon'},
+  alphaPentagon: {name:'Alpha Pentagon',hp:3000, size:200*SQRT1_2, sides:5, dmg:5, score:3000, absorb:0.05, push:11, rot:0.005, orbit:0.0025, vel:0.5, color:'EnemyPentagon'},
+  crasher:       {name:'Crasher',       hp:10,   size:35*SQRT1_2,  sides:3, dmg:2, score:15,   absorb:2,    push:8,  rot:0.01,  orbit:0.005,  vel:1,   color:'EnemyCrasher', speed:2.602, view:2000},
+  bigCrasher:    {name:'Crasher',       hp:30,   size:55*SQRT1_2,  sides:3, dmg:2, score:25,   absorb:0.1,  push:12, rot:0.01,  orbit:0.005,  vel:1,   color:'EnemyCrasher', speed:2.64,  view:2000}
+};
+
+/* src/Entity/Tank/AutoTurret.ts :: AutoTurretDefinition (+ Addons.ts 미니 버전) */
+var AUTO_TURRET = {a:0,o:0,s:55,w:42*0.7,dl:0.01,rl:1,rc:0.3,
+  bu:{t:'bullet',sr:1,h:1,d:0.3,sp:1.2,sc:1,ll:1,af:1}};
+var AUTO_TURRET_MINI = {a:0,o:0,s:55,w:42*0.7,dl:0.01,rl:1,rc:0.3,
+  bu:{t:'bullet',sr:1,h:1,d:0.4,sp:1.2,sc:1,ll:1,af:1}};
+var AUTO_TURRET_BASE_SIZE = 25;      // AutoTurret.ts :: baseSize
+var AUTO_TURRET_ROT_OFFSET = 0.8;    // Addons.ts :: createAutoTurrets ROT_OFFSET
+var PASSIVE_ROTATION = 0.01;         // src/Entity/AI.ts :: AI.PASSIVE_ROTATION
+
+/* src/Entity/Tank/Projectile/Rocket.ts :: RocketBarrelDefinition */
+var ROCKET_BARREL = {a:Math.PI,o:0,s:70,w:36,dl:0,rl:0.15,rc:3.3,tz:1,tzd:0,
+  bu:{t:'bullet',sr:1,h:0.3,d:3/5,sp:1.5,sc:5,ll:0.1,af:1}};
+/* src/Entity/Tank/Projectile/Skimmer.ts :: SkimmerBarrelDefinition (+PI 로 2개) */
+var SKIMMER_BARREL = {a:0,o:0,s:70,w:42,dl:0,rl:0.35,rc:0,
+  bu:{t:'bullet',sr:1,h:0.3,d:3/5,sp:1.1,sc:1,ll:0.25,af:1}};
+var SKIMMER_BASE_ROTATION = 0.1;     // Skimmer.ts :: BASE_ROTATION
+/* src/Entity/Tank/Projectile/Minion.ts :: MinionBarrelDefinition */
+var MINION_BARREL = {a:0,o:0,s:85,w:50.4,dl:0,rl:1,rc:1,
+  bu:{t:'bullet',sr:1,h:0.4,d:0.4,sp:0.8,sc:1,ll:1,af:1}};
+var MINION_FOCUS_RADIUS = 800 * 800;   // Minion.ts :: FOCUS_RADIUS
+var DRONE_MAX_RESTING_RADIUS = 400 * 400;  // Drone.ts :: MAX_RESTING_RADIUS
+var DRONE_VIEW_RANGE = 900;            // Drone.ts :: ai.viewRange
+var SWARM_VIEW_RANGE = 2000;           // Swarm.ts :: ai.viewRange
+
+/* src/Entity/Tank/Addons.ts - createGuard(sides, sizeRatio, offsetAngle, radiansPerTick)
+   가드 색상은 Color.Border, 런처/프로나운스드는 Color.Barrel                     */
+var ADDONS = {
+  spike:        {guards:[[3,1.3,0,0.17],[3,1.3,Math.PI/3,0.17],[3,1.3,Math.PI/6,0.17],[3,1.3,Math.PI/2,0.17]]},
+  smasher:      {guards:[[6,1.15,0,0.1]]},
+  landmine:     {guards:[[6,1.15,0,0.1],[6,1.15,0,0.05]]},
+  autosmasher:  {guards:[[6,1.15,0,0.1]], turrets:1},
+  autoturret:   {turrets:1},
+  auto3:        {turretsRing:3},
+  auto5:        {turretsRing:5},
+  /* LauncherAddon: size = 65.5*SQRT2/50, width = 33.6/50, positionData.x = size/2, 사다리꼴 */
+  launcher:     {plate:{sizeRatio:65.5*Math.SQRT2/50, widthRatio:33.6/50, offsetRatio:65.5*Math.SQRT2/100, angle:0}},
+  /* PronouncedAddon: size = 50/50, width = 42/50, x = 40/50, angle = PI, 사다리꼴 */
+  pronounced:   {plate:{sizeRatio:50/50, widthRatio:42/50, offsetRatio:40/50, angle:Math.PI}}
+};
+
+/* src/Const/TankDefinitions.json - 전 탱크 정의 (원본 그대로)
+   n=name lvl=levelRequirement up=upgrades sp=speed ff=fieldFactor ab=absorbtionFactor
+   hp=maxHealth bd=bodyDamage bw=borderWidth pre/post=addon st=stat 표시명 b=barrels
+   포신 a=angle o=offset s=size w=width dl=delay rl=reload rc=recoil ds=distance
+        tz=isTrapezoid tzd=trapezoidDirection ad=barrelAddon dc=droneCount cd=canControlDrones
+   탄환 t=type sr=sizeRatio h=health d=damage sp=speed sc=scatterRate ll=lifeLength af=absorbtionFactor */
+var TANK_DEFS = [
+  {id:0,n:"Tank",lvl:0,up:[1,6,7,8,36],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}}]},
+  {id:1,n:"Twin",lvl:15,up:[3,4,13],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:95,w:42,dl:0,rl:1,rc:0.75,bu:{t:"bullet",sr:1,h:0.9,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:95,w:42,dl:0.5,rl:1,rc:0.75,bu:{t:"bullet",sr:1,h:0.9,d:0.65,sp:1,sc:1,ll:1,af:1}}]},
+  {id:2,n:"Triplet",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:80,w:42,dl:0.5,rl:1,rc:0.5,bu:{t:"bullet",sr:1,h:0.7,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:80,w:42,dl:0.5,rl:1,rc:0.5,bu:{t:"bullet",sr:1,h:0.7,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.5,bu:{t:"bullet",sr:1,h:0.7,d:0.6,sp:1,sc:1,ll:1,af:1}}]},
+  {id:3,n:"Triple Shot",lvl:30,up:[2,14,42],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:-0.785398,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:1,ll:1,af:1}}]},
+  {id:4,n:"Quad Tank",lvl:30,up:[5,40],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:3.141593,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}},{a:-1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.75,sp:1,sc:1,ll:1,af:1}}]},
+  {id:5,n:"Octo Tank",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:-0.785398,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:-2.356194,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:2.356194,o:0,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:-1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.65,sp:1,sc:1,ll:1,af:1}}]},
+  {id:6,n:"Sniper",lvl:15,up:[15,11,19,31],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:1.5,rc:3,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:7,n:"Machine Gun",lvl:15,up:[10,20,29],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:0.5,rc:1,tz:1,tzd:0,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:3,ll:1,af:1}}]},
+  {id:8,n:"Flank Guard",lvl:15,up:[9,4,13,41],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:0,s:80,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}}]},
+  {id:9,n:"Tri-Angle",lvl:30,up:[23,24],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:3.665191,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.617994,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}}]},
+  {id:10,n:"Destroyer",lvl:30,up:[25,49,54,55],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:71.4,dl:0,rl:4,rc:15,bu:{t:"bullet",sr:1,h:2,d:3,sp:0.7,sc:1,ll:1,af:0.1}}]},
+  {id:11,n:"Overseer",lvl:30,up:[12,17,26,33,48,52],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:-1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:4,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:4,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}}]},
+  {id:12,n:"Overlord",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:-1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:0,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}},{a:3.141593,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}}]},
+  {id:13,n:"Twin Flank",lvl:30,up:[18,48],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}}]},
+  {id:14,n:"Penta Shot",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:-0.785398,o:0,s:80,w:42,dl:0.66,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:80,w:42,dl:0.66,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:-0.392699,o:0,s:95,w:42,dl:0.33,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:0.392699,o:0,s:95,w:42,dl:0.33,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:110,w:42,dl:0,rl:1,rc:0.7,bu:{t:"bullet",sr:1,h:1,d:0.55,sp:1,sc:1,ll:1,af:1}}]},
+  {id:15,n:"Assassin",lvl:30,up:[22,21],sp:1,ff:0.8,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:120,w:42,dl:0,rl:2,rc:3,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:17,n:"Necromancer",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:4,bw:15,claim:1,st:["Movement Speed","Drone Count","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:-1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:0,cd:1,bu:{t:"necrodrone",sr:1,h:2,d:0.42,sp:0.72,sc:1,ll:-1,af:1}},{a:1.570796,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:0,cd:1,bu:{t:"necrodrone",sr:1,h:2,d:0.42,sp:0.72,sc:1,ll:-1,af:1}}]},
+  {id:18,n:"Triple Twin",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:0,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:2.094395,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:2.094395,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:-2.094395,o:-26,s:95,w:42,dl:0,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:-2.094395,o:26,s:95,w:42,dl:0.5,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}}]},
+  {id:19,n:"Hunter",lvl:30,up:[28,43],sp:1,ff:0.85,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:2.5,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}},{a:0,o:0,s:95,w:56.7,dl:0.2,rl:2.5,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}}]},
+  {id:20,n:"Gunner",lvl:30,up:[39,32,43],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-32,s:65,w:25.2,dl:0.5,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:32,s:65,w:25.2,dl:0.75,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:-17,s:85,w:25.2,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:17,s:85,w:25.2,dl:0.25,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}}]},
+  {id:21,n:"Stalker",lvl:45,up:[],sp:1,ff:0.8,ab:1,hp:50,sides:1,bw:15,inv:0.03,vs:0.23,vm:0.08,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:120,w:42,dl:0,rl:2,rc:3,tz:1,tzd:3.141593,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:22,n:"Ranger",lvl:45,up:[],sp:1,ff:0.7,ab:1,hp:50,sides:1,bw:15,post:"pronounced",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:120,w:42,dl:0,rl:2,rc:3,bu:{t:"bullet",sr:1,h:1,d:1,sp:1.5,sc:0.3,ll:1,af:1}}]},
+  {id:23,n:"Booster",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:3.926991,o:0,s:70,w:42,dl:0.66,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.356194,o:0,s:70,w:42,dl:0.66,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:3.665191,o:0,s:80,w:42,dl:0.33,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.617994,o:0,s:80,w:42,dl:0.33,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}}]},
+  {id:24,n:"Fighter",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:0,s:80,w:42,dl:0,rl:1.5,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.8,sp:1,sc:1,ll:1,af:1}},{a:-1.570796,o:0,s:80,w:42,dl:0,rl:1.5,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.8,sp:1,sc:1,ll:1,af:1}},{a:3.665191,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}},{a:2.617994,o:0,s:80,w:42,dl:0.5,rl:1,rc:2.5,bu:{t:"bullet",sr:1,h:1,d:0.2,sp:1,sc:1,ll:0.5,af:1}}]},
+  {id:25,n:"Hybrid",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:71.4,dl:0,rl:4,rc:15,bu:{t:"bullet",sr:1,h:2,d:3,sp:0.7,sc:1,ll:1,af:0.1}},{a:3.141593,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:2,bu:{t:"drone",sr:1,h:1.4,d:0.7,sp:1,sc:1,ll:-1,af:1}}]},
+  {id:26,n:"Manager",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,inv:0.03,vs:0,vm:0.08,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:70,w:42,dl:0,rl:3,rc:1,tz:1,tzd:0,dc:8,cd:1,bu:{t:"drone",sr:1,h:2,d:0.7,sp:0.8,sc:1,ll:-1,af:1}}]},
+  {id:28,n:"Predator",lvl:45,up:[],sp:1,ff:0.85,ab:1,hp:50,sides:1,bw:15,zoom:1,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:3,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}},{a:0,o:0,s:95,w:56.7,dl:0.2,rl:3,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}},{a:0,o:0,s:80,w:71.4,dl:0.4,rl:3,rc:0.3,bu:{t:"bullet",sr:0.7,h:1,d:0.75,sp:1.4,sc:0.3,ll:1,af:1}}]},
+  {id:29,n:"Sprayer",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0.5,rl:1,rc:0,bu:{t:"bullet",sr:0.7,h:1,d:0.1,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:0.5,rc:1,tz:1,tzd:0,bu:{t:"bullet",sr:1,h:1,d:0.7,sp:1,sc:3,ll:1,af:1}}]},
+  {id:31,n:"Trapper",lvl:30,up:[35,32,33,34,44],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}}]},
+  {id:32,n:"Gunner Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-16,s:75,w:21,dl:0.66,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:0,o:16,s:75,w:21,dl:0.33,rl:1,rc:1,bu:{t:"bullet",sr:1,h:1,d:0.5,sp:1,sc:1,ll:1,af:1}},{a:3.141593,o:0,s:60,w:54.6,dl:0,rl:3,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}}]},
+  {id:33,n:"Overtrapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}},{a:2.094395,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:1,bu:{t:"drone",sr:1,h:1.4,d:0.7,sp:1,sc:1,ll:-1,af:1}},{a:4.18879,o:0,s:70,w:42,dl:0,rl:6,rc:1,tz:1,tzd:0,dc:1,bu:{t:"drone",sr:1,h:1.4,d:0.7,sp:1,sc:1,ll:-1,af:1}}]},
+  {id:34,n:"Mega Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:54.6,dl:0,rl:3.3,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:1.28,h:3.2,d:1.6,sp:2,sc:1,ll:8,af:1}}]},
+  {id:35,n:"Tri-Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:3.2,af:1}},{a:2.094395,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:3.2,af:1}},{a:4.18879,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:3.2,af:1}}]},
+  {id:36,n:"Smasher",lvl:30,up:[38,50,51],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"smasher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:38,n:"Landmine",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"landmine",inv:0.003,vs:0,vm:0.16,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:39,n:"Auto Gunner",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,post:"autoturret",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:-32,s:65,w:25.2,dl:0.5,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:32,s:65,w:25.2,dl:0.75,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:-17,s:85,w:25.2,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}},{a:0,o:17,s:85,w:25.2,dl:0.25,rl:1,rc:0.2,bu:{t:"bullet",sr:1,h:0.45,d:0.5,sp:1.1,sc:1,ll:1,af:1}}]},
+  {id:40,n:"Auto 5",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,post:"auto5",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:41,n:"Auto 3",lvl:30,up:[40,39],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,post:"auto3",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:42,n:"Spread Shot",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:1.308997,o:0,s:65,w:29.4,dl:0.833325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-1.308997,o:0,s:65,w:29.4,dl:0.833325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:1.047198,o:0,s:71,w:29.4,dl:0.666675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-1.047198,o:0,s:71,w:29.4,dl:0.666675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0.785398,o:0,s:77,w:29.4,dl:0.5,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-0.785398,o:0,s:77,w:29.4,dl:0.5,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0.523599,o:0,s:83,w:29.4,dl:0.333325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-0.523599,o:0,s:83,w:29.4,dl:0.333325,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0.261799,o:0,s:89,w:29.4,dl:0.166675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:-0.261799,o:0,s:89,w:29.4,dl:0.166675,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:0.6,sp:1,sc:1,ll:1,af:1}},{a:0,o:0,s:95,w:42,dl:0,rl:2,rc:0.1,bu:{t:"bullet",sr:1,h:1,d:1,sp:1,sc:1,ll:1,af:1}}]},
+  {id:43,n:"Streamliner",lvl:45,up:[],sp:1,ff:0.85,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:110,w:42,dl:0,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:100,w:42,dl:0.2,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:90,w:42,dl:0.4,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:80,w:42,dl:0.6,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}},{a:0,o:0,s:70,w:42,dl:0.8,rl:1,rc:0.2,bu:{t:"bullet",sr:0.7,h:1,d:0.2,sp:1.1,sc:0.3,ll:0.8,af:1}}]},
+  {id:44,n:"Auto Trapper",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"autoturret",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:60,w:42,dl:0,rl:1.5,rc:1,ad:"trapLauncher",bu:{t:"trap",sr:0.8,h:2,d:1,sp:2,sc:1,ll:8,af:1}}]},
+  {id:48,n:"Battleship",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:1.570796,o:-20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}},{a:4.712389,o:-20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}},{a:1.570796,o:20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,cd:1,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}},{a:4.712389,o:20,s:75,w:29.4,dl:0,rl:1,rc:1,tz:1,tzd:3.141593,dc:6,cd:1,bu:{t:"swarm",sr:0.7,h:1,d:0.15,sp:1,sc:1,ll:1,af:1}}]},
+  {id:49,n:"Annihilator",lvl:45,up:[],sp:1,ff:1,ab:1,hp:50,sides:1,bw:15,st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:95,w:96.6,dl:0,rl:4,rc:17,bu:{t:"bullet",sr:1,h:2,d:3,sp:0.7,sc:1,ll:1,af:0.05}}]},
+  {id:50,n:"Auto Smasher",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,post:"autosmasher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:51,n:"Spike",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,bd:2,post:"spike",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[]},
+  {id:52,n:"Factory",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:4,bw:15,st:["Movement Speed","Reload","Drone Damage","Drone Health","Drone Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:70,w:42,dl:0,rl:3,rc:1,tz:1,tzd:0,dc:6,cd:1,bu:{t:"minion",sr:1,h:4,d:0.7,sp:0.56,sc:1,ll:-1,af:1}}]},
+  {id:54,n:"Skimmer",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,pre:"launcher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:80,w:71.4,dl:0,rl:4,rc:3,bu:{t:"skimmer",sr:1,h:3,d:1,sp:0.5,sc:1,ll:1.3,af:0.1}}]},
+  {id:55,n:"Rocketeer",lvl:45,up:[],sp:1,ff:0.9,ab:1,hp:50,sides:1,bw:15,pre:"launcher",st:["Movement Speed","Reload","Bullet Damage","Bullet Penetration","Bullet Speed","Body Damage","Max Health","Health Regen"],b:[{a:0,o:0,s:80,w:52.5,dl:0,rl:4,rc:3,tz:1,tzd:3.141593,bu:{t:"rocket",sr:1,h:5,d:1,sp:0.3,sc:1,ll:1,af:0.1}}]}
+];
+</script>
